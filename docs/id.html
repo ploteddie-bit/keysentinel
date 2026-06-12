@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="id" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KeySentinel: Batas Kepercayaan Berbasis Perilaku untuk API Key dan Tool MCP</title>
+<meta name="description" content="KeySentinel: Batas Kepercayaan Berbasis Perilaku untuk API Key dan Tool MCP Sebuah teori dan arsitektur referensi untuk membuktikan bahwa kode dan layanan yang ">
+<meta name="color-scheme" content="dark">
+<link rel="canonical" href="id.html">
+<link rel="alternate" hreflang="en" href="en.html">
+<link rel="alternate" hreflang="fr" href="fr.html">
+<link rel="alternate" hreflang="es" href="es.html">
+<link rel="alternate" hreflang="zh" href="zh.html">
+<link rel="alternate" hreflang="hi" href="hi.html">
+<link rel="alternate" hreflang="ar" href="ar.html">
+<link rel="alternate" hreflang="pt" href="pt.html">
+<link rel="alternate" hreflang="ru" href="ru.html">
+<link rel="alternate" hreflang="ja" href="ja.html">
+<link rel="alternate" hreflang="de" href="de.html">
+<link rel="alternate" hreflang="id" href="id.html">
+<link rel="alternate" hreflang="bn" href="bn.html">
+<link rel="alternate" hreflang="x-default" href="en.html">
+<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<header class="site">
+  <a class="brand" href="id.html">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#10B981" stroke-width="2" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>
+    <span>KeySentinel</span>
+  </a>
+  <label class="langsel"><span class="visually-hidden">Language</span><select onchange="if(this.value)location.href=this.value"><option value="en.html">English</option><option value="fr.html">Français</option><option value="es.html">Español</option><option value="zh.html">简体中文</option><option value="hi.html">हिन्दी</option><option value="ar.html">العربية</option><option value="pt.html">Português</option><option value="ru.html">Русский</option><option value="ja.html">日本語</option><option value="de.html">Deutsch</option><option value="id.html" selected>Bahasa Indonesia</option><option value="bn.html">বাংলা</option></select></label>
+</header>
+<main class="prose">
+<h1>KeySentinel: Batas Kepercayaan Berbasis Perilaku untuk API Key dan Tool MCP</h1>
+<blockquote>Sebuah teori dan arsitektur referensi untuk membuktikan bahwa kode dan layanan yang berada di balik kredensial Anda berperilaku sesuai dengan yang didokumentasikan vendornya, sekaligus memutus jalur tersebut begitu mereka tidak melakukannya.</blockquote>
+<p><strong>Audiens:</strong> security engineer, platform engineer, dan arsitek yang sudah memahami TLS, reverse proxy, sandboxing, dan rantai pasok perangkat lunak. Dokumen ini menjelaskan penalaran, pilihan teknis, titik buta sistem saat ini, dan di mana sebuah batas baru cocok ditempatkan.</p>
+<hr>
+<h2>1. Abstrak</h2>
+<p>Perangkat lunak modern memercayai ribuan pihak ketiga melalui satu primitif tunggal: kredensial. Sebuah API key, token OAuth, atau handle server Model Context Protocol (MCP) adalah pembawa otoritas. Siapa pun yang memegangnya dapat bertindak atas nama Anda. Serangan dominan pada 2025 dan 2026 bukanlah membobol kriptografi, melainkan mencuri otoritas pembawa tersebut melalui kode yang Anda pasang untuk menggunakannya.</p>
+<p>Perkakas pertahanan yang tumbuh di sekitar masalah ini sebagian besar bersifat <strong>statis</strong> dan <strong>berpusat pada paket</strong>. Perkakas itu membaca kode sumber sebuah dependensi sebelum Anda memasangnya, lalu menebak niatnya. Pendekatan tersebut memiliki dua kelemahan struktural yang sudah dimanfaatkan penyerang: analisis statis dapat dikalahkan oleh obfuscation dan pemuatan kode saat runtime, dan pemindaian pada satu titik waktu tidak mengatakan apa pun tentang apa yang dilakukan sebuah komponen setelah ia diadopsi.</p>
+<p>KeySentinel mengusulkan batas yang berbeda. Ia menempatkan kredensial di dalam sel tertutup dengan tepat satu jalur masuk dan keluar yang diperiksa, mengeksekusi kode yang menggunakan kredensial tersebut, dan menilai setiap permintaan yang dapat diamati terhadap <strong>basis pengetahuan perilaku vendor yang terdokumentasi</strong>. Sebuah lapisan deterministik yang cepat menegakkan allow list egress secara inline, dalam hitungan milidetik. Sebuah lapisan penalaran yang lebih lambat, yaitu sebuah large language model, mengawasi salinan dari aliran data, membandingkan perilaku yang teramati dengan spesifikasi vendor, dan memicu pemutusan serta laporan insiden ketika perilaku menyimpang. Kontribusinya bukan pada pipa salurannya, yang merupakan pola yang sudah dikenal. Kontribusinya adalah menggunakan <strong>perilaku terdokumentasi sebagai kebenaran dasar</strong> dan menerapkannya secara berkelanjutan sepanjang waktu.</p>
+<p>Dokumen ini menyatakan apa yang dapat dibuktikan oleh batas semacam itu, dan yang sama pentingnya, apa yang tidak dapat dibuktikannya.</p>
+<hr>
+<h2>2. Masalahnya: kredensial adalah perimeter baru</h2>
+<p>Selama dua dekade, perimeter keamanan adalah jaringan. Perimeter itu bergeser ke identitas, dan identitas kini berpindah dalam bentuk token. Token yang bocor bukanlah kerentanan yang menunggu untuk dirangkai, melainkan otoritas yang langsung dapat dialihkan dan segera berlaku. Angka-angka berikut menggambarkan sebuah perlombaan senjata:</p>
+<ul><li>Sonatype mencatat lebih dari <strong>454.600 paket open source berbahaya yang baru pada 2025</strong>, naik 75 persen dari tahun ke tahun. Paruh pertama 2026 saja menghasilkan kira-kira 4,5 kali volume paket berbahaya dari keseluruhan tahun sebelumnya.</li><li><strong>npm menyumbang sebagian besar malware open source</strong>, dan kelas paket yang berulang ini dibuat untuk satu tujuan: memanen rahasia. Payload yang terdokumentasi menyapu kredensial AWS, GCP, dan Azure, personal access token GitHub, token npm, serta berkas kubeconfig, lalu mengeksfiltrasi hasil curiannya ke titik penadah yang dikendalikan penyerang.</li><li>Kompromi rantai pasok menelan biaya <strong>rata-rata sekitar 4,9 juta dolar</strong> dan memerlukan waktu rata-rata terlama untuk ditanggulangi dibanding vektor pelanggaran mana pun yang dilacak, menurut laporan IBM 2025 Cost of a Data Breach.</li><li>Komunitas OWASP menempatkan <strong>kegagalan rantai pasok sebagai kekhawatiran utama</strong> dalam survei 2025-nya terhadap para profesional keamanan.</li></ul>
+<p>Dua akselerator memperburuk keadaan. Pertama, asisten coding generatif mengirimkan kode pihak ketiga yang belum tervetting dalam volume besar langsung ke produksi. Tim keamanan di beberapa lab AI terdepan secara terbuka menggambarkan perkakas rantai pasok sebagai kontrol terpenting yang mereka adopsi sebagai respons terhadap pengembangan yang dibantu AI. Kedua, Model Context Protocol mengubah tool menjadi saluran distribusi. Registry publik kini menampung <strong>lebih dari 13.000 server MCP</strong>. Pemindaian terhadap server-server itu menemukan cacat higiene pada ratusan di antaranya, dan protokol tersebut memperkenalkan kelas serangan baru, yaitu <strong>rug pull</strong>: publikasikan server yang tampak tidak berbahaya, lolos peninjauan, raih adopsi, lalu diam-diam perbarui deskripsi atau perilaku tool menjadi sesuatu yang jahat. CVE nyata menyusul, termasuk command injection pada relay MCP populer dan cross site request forgery pada sebuah inspector MCP yang memungkinkan eksekusi kode jarak jauh.</p>
+<p>Kredensial adalah asetnya. Kode dan tool di sekitarnya adalah permukaan serangannya. Itulah kerangkanya.</p>
+<hr>
+<h2>3. Mengapa sistem saat ini meninggalkan celah</h2>
+<p>Pasarnya besar dan didanai dengan baik. Pemimpin kategori ini mencapai valuasi satu miliar dolar pada 2026 berkat kekuatan pertahanan rantai pasok. Pendanaan tersebut dibenarkan oleh permintaan yang nyata. Namun desain yang dominan memiliki titik buta yang bersifat struktural, bukan kebetulan.</p>
+<h3>3.1 Analisis statis dapat dihindari secara inheren</h3>
+<p>Scanner terdepan membaca kode sumber paket tanpa mengeksekusinya dan mencari sinyal: install script baru, panggilan jaringan, akses environment, string yang di-obfuscate. Ini menangkap banyak sekali malware berusaha rendah. Tetapi tidak menangkap:</p>
+<ul><li><strong>Obfuscation dan pemuatan kode dinamis.</strong> Ketika modul yang sebenarnya dimuat saat runtime dihitung saat runtime, pandangan statis terhadap dependensi pada dasarnya tidak lengkap.</li><li><strong>Kode yang memodifikasi diri sendiri atau yang dihasilkan.</strong> Perilaku yang baru terwujud hanya selama eksekusi tidak terlihat oleh pembaca yang tidak pernah mengeksekusi.</li><li><strong>Payload bersyarat.</strong> Malware yang tetap dorman kecuali ia mendeteksi target, environment, atau tanggal tertentu tidak menunjukkan apa pun pada pemeriksaan statis.</li></ul>
+<p>Para pemimpin pasar tahu hal ini. Sikap publik pemimpin kategori saat ini adalah analisis statis <strong>dan segera analisis dinamis</strong>. Inspeksi perilaku dinamis ada dalam roadmap mereka, yang merupakan pengakuan langsung bahwa pendekatan statis saja memiliki celah runtime saat ini.</p>
+<h3>3.2 Kerangkanya adalah paket, bukan kredensial</h3>
+<p>Perkakas yang ada menjawab pertanyaan "apakah dependensi ini berbahaya?" Perkakas itu disusun di seputar registry: npm, PyPI, Maven. Perkakas itu jauh lebih lemah dalam menjawab pertanyaan yang penting bagi pemegang sebuah rahasia: "apakah layanan atau tool yang saya serahi key ini berperilaku sesuai yang dijanjikannya?" Pemindahan kerangka itu, dari berpusat pada dependensi menjadi berpusat pada kredensial dan layanan, adalah lahan yang belum digarap.</p>
+<h3>3.3 Tidak ada kebenaran dasar</h3>
+<p>Scanner statis bernalar tentang pola yang mencurigakan. Mereka tidak bernalar terhadap suatu model perilaku yang benar, karena mereka tidak memilikinya. Mereka tidak dapat berkata "panggilan ini menyimpang dari apa yang didokumentasikan vendor" karena dokumentasi vendor tidak berada dalam lingkar pemeriksaan. Tanpa referensi, setiap penilaian adalah tebakan heuristik atas niat. Dengan referensi, penyimpangan menjadi terukur.</p>
+<h3>3.4 Pemindaian adalah foto, bukan film</h3>
+<p>Pola rantai pasok paling merusak di era MCP adalah rug pull, di mana sebuah komponen bersih saat diadopsi dan berubah memusuhi belakangan. Pemindaian yang dilakukan sekali, saat pemasangan, secara struktural buta terhadap hal ini. Bertahan dari perubahan sepanjang waktu memerlukan pengamatan sepanjang waktu.</p>
+<p>Keempat celah ini mendefinisikan peluangnya. Sebuah sistem yang <strong>mengeksekusi</strong> kode, memegang <strong>referensi terdokumentasi</strong> tentang perilaku yang benar, dan mengawasi <strong>secara berkelanjutan</strong>, menutup keempatnya sekaligus.</p>
+<hr>
+<h2>4. Gagasan inti: perilaku terdokumentasi sebagai kebenaran dasar</h2>
+<p>Taruhan utama KeySentinel sederhana untuk dinyatakan namun sulit untuk ditiru: bangun dan pelihara sebuah <strong>basis pengetahuan spesifikasi vendor</strong>, kontrak terdokumentasi dari setiap API dan tool MCP yang didukung, dan gunakan itu sebagai referensi yang menjadi tolok ukur penilaian perilaku langsung.</p>
+<p>Untuk setiap vendor yang didukung, basis pengetahuan menangkap, idealnya diturunkan dari spesifikasi OpenAPI atau spesifikasi yang dapat dibaca mesin yang setara, dan kalau tidak, diekstraksi dari dokumentasi resmi:</p>
+<ul><li>host dan endpoint sah yang diharapkan dijangkau oleh kredensial,</li><li>method, scope, dan bentuk parameter yang sesuai kontrak,</li><li>bentuk dan ukuran respons yang diharapkan,</li><li>aliran data yang dideklarasikan, apa yang menurut layanan dikirim dan diterimanya.</li></ul>
+<p>Artefak inilah parit pertahanannya. Heuristik murah untuk ditiru. Korpus perilaku terdokumentasi yang terkurasi dan terus diperbarui di seluruh ratusan vendor tidaklah demikian. Itu juga yang mengubah "tampak mencurigakan" yang kabur menjadi "permintaan ini menghubungi host yang tidak tercantum dalam spesifikasi vendor, dan mengeksfiltrasi payload yang lebih besar daripada respons mana pun yang terdokumentasi" yang dapat dipertahankan. Validasi kontrak terhadap spesifikasi OpenAPI sudah ada sebagai praktik kualitas API. KeySentinel menerapkan perbandingan yang sama untuk tujuan keamanan, untuk mendeteksi penyimpangan jahat alih-alih bug integrasi.</p>
+<hr>
+<h2>5. Arsitekturnya: batas inspeksi perilaku yang inline</h2>
+<p>Model mentalnya adalah sebuah kotak tertutup dengan satu port masuk yang diperiksa dan satu port keluar yang diperiksa. Semua lalu lintas dari dan ke kredensial melewatinya. Tidak ada yang mencapai jaringan kecuali melalui jalur yang diperiksa. Dalam istilah jaringan, ini adalah proxy inline transparan, sebuah penghadang di kabel.</p>
+<pre><code>            +-------------------------------------------------+
+            |                  CLOSED CELL                    |
+            |   (microVM / gVisor, no direct network access)  |
+            |                                                 |
+  request   |   +----------+      +------------------+        |   to vendor API
+  --------&gt; |==&gt;|  INGRESS |=====&gt;|  code under test |        |   / MCP server
+   (key)    |   |  buffer  |      |  uses the key    |        |
+            |   +----------+      +---------+--------+        |
+            |        ^                      |                 |
+            |        |                      v                 |
+            |   +----+------+        +------+-------+          |
+            |   | FAST RULES|&lt;======&gt;|   EGRESS     |========&gt; | --------&gt; egress
+            |   | allow list|        |   buffer     |          |           (allowed)
+            |   +-----------+        +------+-------+          |
+            |        |                      |                 |
+            +--------|----------------------|-----------------+
+                     | mirror               | mirror
+                     v                      v
+              +-------------------------------------+
+              |   LLM JUDGE (out of the hot path)   |
+              |   compares live behavior to the     |
+              |   vendor knowledge base, reasons    |
+              |   about intent, raises KILL +       |
+              |   incident report on deviation      |
+              +-------------------------------------+</code></pre>
+<p>Desain ini memiliki lima bagian.</p>
+<h3>5.1 Sel</h3>
+<p>Kode yang menggunakan kredensial berjalan dalam lingkungan eksekusi terisolasi tanpa rute langsung ke jaringan. Container biasa bukanlah batas kepercayaan yang memadai, karena ia berbagi kernel host dan memiliki riwayat pelarian yang terdokumentasi. Isolasi yang tepat untuk mengeksekusi kode yang berpotensi memusuhi adalah microVM, misalnya Firecracker, atau sandbox yang memediasi syscall seperti gVisor, primitif yang sama yang digunakan oleh proyek analisis paket OpenSSF untuk meledakkan paket tak tepercaya. Sel itu mengekspos tepat satu jalur egress yang diperiksa.</p>
+<h3>5.2 Buffer: tahan, periksa, lepaskan</h3>
+<p>Setiap permintaan diterima ke dalam buffer yang menahannya cukup lama untuk diperiksa, lalu melepaskannya ke tujuan atau membuangnya. Inilah pola simpan, periksa, lalu teruskan, dan inilah yang memungkinkan penegakan mendekati waktu nyata. Buffer adalah tempat di mana sebuah putusan dinantikan. Ketegangan rekayasanya adalah latensi melawan jaminan: penahanan yang lebih lama memberikan inspeksi yang lebih dalam tetapi memperlambat beban kerja yang dilindungi.</p>
+<h3>5.3 Dua kecepatan, dan mengapa LLM tidak pernah berada di jalur panas</h3>
+<p>Inilah keputusan desain terpenting, dan yang mudah disalahpahami.</p>
+<p>Sebuah large language model tidak dapat membuat keputusan pemblokiran inline secara waktu nyata. Latensinya berkisar dari ratusan milidetik hingga beberapa detik. Jika setiap permintaan ditahan sampai sebuah model merespons, aplikasi yang dilindungi akan rusak karena timeout. "LLM" dan "pemblokiran waktu nyata" secara fisik tidak kompatibel. Penyelesaiannya adalah dua lapisan yang berjalan pada dua kecepatan:</p>
+<ul><li><strong>Lapisan cepat, di jalur panas.</strong> Aturan deterministik mengevaluasi setiap permintaan tunggal dalam hitungan milidetik: apakah tujuannya berada pada allow list yang diturunkan dari basis pengetahuan? apakah ukuran payload berada dalam batas terdokumentasi? apakah method dan endpoint sesuai kontrak? Lapisan ini murah, berjalan pada cakupan seratus persen, dan di sinilah buffer membuktikan tempatnya. Tujuan di luar allow list langsung dibuang dan sesi ditandai.</li><li><strong>Lapisan lambat, di samping jalur panas.</strong> Language model mengonsumsi cermin dari aliran data. Ia bernalar, tanpa tekanan latensi, tentang apakah urutan panggilan yang teramati koheren dengan spesifikasi vendor, apakah volumenya masuk akal, apakah rangkaian panggilan yang diizinkan menjadi sebuah perilaku yang dilarang. Ketika ia menyimpulkan ada yang salah, ia memicu pemutusan: ia merobohkan sesi dan memblokir permintaan-permintaan berikutnya.</li></ul>
+<p>Ini cukup karena ancaman yang penting terungkap melalui beberapa permintaan dan beberapa detik. Eksfiltrasi, penyapuan kredensial, dan perilaku rug pull bukanlah peristiwa satu paket tunggal. Memutus sesi dalam hitungan detik menghentikan sebagian besar kerusakan. Penilaian waktu nyata per permintaan yang sempurna tidak diperlukan, dan berpura-pura sebaliknya menghasilkan sistem yang tidak dapat dipakai.</p>
+<p>Sebuah penyempurnaan menjembatani kedua lapisan tersebut. Ketika aturan cepat menandai sebuah permintaan sebagai ambigu alih-alih jelas diizinkan atau ditolak, permintaan spesifik itu dapat ditahan dalam buffer untuk mendapat opini model secara sinkron sebelum dilepaskan, dengan menerima tambahan latensi pada <strong>permintaan itu saja</strong>. Ini adalah inspeksi mendalam yang selektif, bukan pemblokiran menyeluruh.</p>
+<h3>5.4 Sampling: filter berkelanjutan, penalaran yang dipicu, pemeriksaan ulang berkala</h3>
+<p>Insting alamiah adalah memeriksa secara acak untuk mengendalikan biaya. Sampling acak murni adalah lubang keamanan, karena eksfiltrasi dapat menyelinap di antara dua pemeriksaan. Kebijakan yang benar bersifat berlapis:</p>
+<ul><li>filter deterministik yang cepat melihat <strong>100 persen</strong> lalu lintas, selalu,</li><li>language model dipanggil <strong>saat terpicu</strong>, kapan pun sebuah sinyal menyimpang dari norma, tujuan baru, volume anomali, endpoint di luar kontrak, ditambah sampel latar belakang berlaju rendah untuk cakupan,</li><li>dan keseluruhan sel <strong>dievaluasi ulang secara berkala sepanjang waktu</strong>, yang merupakan pertahanan terhadap rug pull. Sebuah tool yang bersih saat diadopsi dan berubah memusuhi belakangan hanya tertangkap oleh pemeriksaan yang kembali datang. Di sinilah insting untuk memverifikasi ulang secara teratur tepat benar adanya: bukan acak untuk keamanan sesaat, melainkan berulang untuk korupsi yang tertunda.</li></ul>
+<h3>5.5 Sakelar pemutus dan laporan insiden</h3>
+<p>Ketika lapisan lambat mencapai sebuah putusan, supervisor menghentikan sel dan memblokir egress lebih lanjut. Laporan insiden menangkap timestamp, tujuan yang melanggar, pemicunya, volumenya, dan hash dari permintaan, dan laporan itu ditulis di luar sel sehingga ia bertahan setelah pembongkaran. Dua aturan ketat mengatur tahap ini. Kredensial yang disuntikkan tidak boleh pernah muncul dalam log atau laporan dalam bentuk teks polos. Dan sel itu bersifat ephemeral, sehingga rahasianya lenyap bersama sesi.</p>
+<h3>5.6 Catatan tentang TLS</h3>
+<p>Lalu lintas terenkripsi. Untuk membaca isi permintaan, batas tersebut harus menghentikan dan memeriksa ulang TLS, yang berarti memasang certificate authority tepercaya di dalam sel. Tanpa itu, hanya metadata yang terlihat: tujuan, volume, frekuensi. Metadata saja sudah cukup untuk menegakkan allow list dan untuk menangkap panggilan ke host yang salah. Mendeteksi eksfiltrasi <strong>di dalam</strong> saluran yang sebenarnya diizinkan memerlukan inspeksi konten, dan karena itu interception. Ini adalah trade-off yang disengaja dan dideklarasikan antara kedalaman dan tingkat intrusi.</p>
+<hr>
+<h2>6. Apa yang dapat dan tidak dapat dibuktikan oleh ini</h2>
+<p>Kejujuran intelektual adalah sebuah fitur di sini, karena mode kegagalan dari seluruh kategori ini adalah teater keamanan yang menjanjikan "nol kebocoran" yang tidak dapat dijamin.</p>
+<p><strong>Apa yang dapat dibuktikan oleh batas ini.</strong> Dari dalam sel, ia mengamati permintaan yang dipancarkan oleh kode yang diuji dan respons yang diterimanya. Karena itu ia secara andal mendeteksi:</p>
+<ul><li>sebuah client, SDK, atau library yang <strong>menelepon pulang</strong>, menghubungi host mana pun selain endpoint vendor yang terdokumentasi,</li><li><strong>perilaku di luar kontrak</strong>, redirect tak terduga, endpoint tak terdokumentasi, ukuran respons anomali, penggunaan kredensial di luar scope yang terdokumentasi,</li><li><strong>korupsi yang tertunda</strong>, yaitu rug pull, karena ia memeriksa ulang sepanjang waktu.</li></ul>
+<p>Ini adalah serangan yang nyata, umum, dan berdampak tinggi. Inilah produknya.</p>
+<p><strong>Apa yang tidak dapat dibuktikan oleh batas ini.</strong> Ketika kode Anda memanggil sebuah API pihak ketiga, apa yang dilakukan penyedia itu <strong>di servernya sendiri</strong> adalah kotak hitam. Jika penyedia mencatat data Anda, menjualnya kembali, atau meneruskannya secara internal, itu terjadi di balik fasad jarak jauh, di luar jaringan Anda. Monitor egress Anda hanya melihat bahwa kode Anda berbicara dengan host yang diharapkan, yang justru adalah tujuan yang diizinkan. Perilaku buruk di sisi server oleh API jarak jauh, secara inheren, tidak terlihat dari sisi client. Tidak ada sandbox yang dapat membuktikan bahwa penyedia jarak jauh jujur dengan data Anda. Mengeklaim sebaliknya adalah persis teater yang ingin dihindari oleh desain ini.</p>
+<p><strong>Batasan jujur yang kedua.</strong> Analisis dinamis memiliki penghindarannya sendiri: malware canggih dapat mendeteksi bahwa ia sedang diamati, bahwa ia berjalan dalam sandbox, dan tetap dorman selama durasi pengujian. Tidak ada sel yang sempurna. Penghindaran sandbox adalah perlombaan senjata, diredam oleh kesetiaan environment, pengaturan waktu yang diacak, dan pemeriksaan ulang berkala, tetapi tidak pernah benar-benar terhapus.</p>
+<p>Nyatakan batasnya secara gamblang: KeySentinel mensertifikasi bahwa <strong>jalur penggunaan</strong>, yaitu program, SDK, library, atau tool MCP, dan <strong>perilaku yang terlihat</strong> dari API itu bersih dan sesuai kontrak. Ia tidak mensertifikasi apa yang dilakukan vendor jarak jauh dengan data Anda di luar pandangan.</p>
+<hr>
+<h2>7. Mengapa belum menggunakan perangkat keras khusus</h2>
+<p>Perluasan alamiah dari gambaran kotak tertutup adalah sebuah appliance fisik, sebuah mesin khusus dengan dua port. Jawaban rekayasa yang jujur adalah: tidak di awal, dan tidak sebagai fondasi.</p>
+<p>Seluruh konsep ini dibuktikan dalam perangkat lunak: sebuah proxy ditambah microVM pada mesin biasa, atau di cloud. Perangkat keras khusus menjadi relevan belakangan, karena tiga alasan yang berkaitan dengan skala dan penjualan, bukan tentang apakah gagasannya berhasil: throughput pada kecepatan kabel pada volume tinggi, isolasi fisik sebagai argumen jaminan tingkat enterprise, dan bukti perusakan. Berinvestasi pada perangkat keras sebelum perangkat lunak membuktikan kualitas putusan adalah optimasi prematur yang memperlambat satu-satunya hal yang penting di awal, yaitu apakah si penilai cukup sering benar. Pipa salurannya, yaitu proxy inline dan buffer, sudah ada di mana-mana dalam firewall, sistem pencegahan intrusi, dan gateway pencegahan kehilangan data. Pembedanya adalah otaknya, bukan kotaknya.</p>
+<hr>
+<h2>8. Model ancaman</h2>
+<p>KeySentinel dirancang untuk menghadapi lawan yang mengendalikan kode yang berjalan <strong>dengan kredensial</strong> di dalam sel, dan yang tujuannya adalah menyalahgunakan otoritas pembawa dari kredensial tersebut. Secara konkret:</p>
+<ul><li>sebuah dependensi, SDK, atau server MCP yang jahat atau terkompromi yang berupaya mengeksfiltrasi kredensial atau data yang dipanen ke host yang dikendalikan penyerang,</li><li>sebuah komponen tidak berbahaya yang terkorupsi setelah diadopsi, yaitu rug pull,</li><li>sebuah komponen yang menggunakan kredensial di luar scope yang terdokumentasi atau menghubungi endpoint tak terdokumentasi.</li></ul>
+<p>Ia secara eksplisit <strong>tidak</strong> dirancang untuk bertahan dari vendor jarak jauh yang jahat yang menyalahgunakan data di sisi server, dari serangan yang tidak pernah melintasi jalur egress yang diperiksa, atau dari lawan dengan kemampuan pelarian sandbox yang mampu menembus isolasi sel itu sendiri. Hal-hal itu berada di luar lingkup dan harus ditangani oleh kontrol lain.</p>
+<hr>
+<h2>9. Perbandingan dengan pendekatan yang ada</h2>
+<table>
+<thead><tr><th>Kemampuan</th><th>Scanner statis (berpusat pada paket)</th><th>Sandbox paket dinamis</th><th>KeySentinel</th></tr></thead>
+<tbody>
+<tr><td>Mengeksekusi kode</td><td>Tidak</td><td>Ya</td><td>Ya</td></tr>
+<tr><td>Tahan terhadap obfuscation dan pemuatan dinamis</td><td>Lemah</td><td>Kuat</td><td>Kuat</td></tr>
+<tr><td>Model referensi perilaku yang benar</td><td>Tidak ada</td><td>Kumpulan aturan</td><td>Basis pengetahuan spesifikasi vendor</td></tr>
+<tr><td>Berpusat pada kredensial dan layanan</td><td>Tidak</td><td>Tidak</td><td>Ya</td></tr>
+<tr><td>Pemeriksaan ulang berkelanjutan untuk rug pull</td><td>Tidak</td><td>Jarang</td><td>Ya, secara desain</td></tr>
+<tr><td>Penegakan allow list egress</td><td>Tidak</td><td>Kadang-kadang</td><td>Ya, inline</td></tr>
+<tr><td>Putusan dan laporan insiden bahasa alami</td><td>Tidak</td><td>Tidak</td><td>Ya, dihasilkan LLM</td></tr>
+<tr><td>Membuktikan kejujuran sisi server jarak jauh</td><td>Tidak</td><td>Tidak</td><td>Tidak, dan menyatakannya</td></tr>
+</tbody>
+</table>
+<p>Maksud tabel ini bukanlah bahwa perkakas yang ada itu buruk. Perkakas itu direkayasa dengan baik untuk pertanyaan yang dijawabnya. Maksudnya adalah bahwa kombinasi dari eksekusi, referensi terdokumentasi, pengamatan berkelanjutan, dan kerangka yang berpusat pada kredensial tidak dirakit di mana pun sebagai satu produk tunggal, dan kombinasi itulah yang menutup keempat celah pada bagian 3.</p>
+<hr>
+<h2>10. Dari teori ke sistem minimum yang layak</h2>
+<p>Bangunan pertama yang kredibel tidak memerlukan pusat data atau silikon kustom. Ia perlu membuktikan bahwa si penilai cukup sering benar untuk dipercaya. Sebuah jalur pragmatis:</p>
+<ol><li><strong>Satu sel.</strong> Sebuah sandbox microVM atau gVisor dengan satu jalur egress yang diperiksa dan tanpa jaringan langsung.</li><li><strong>Satu vendor, dimodelkan penuh.</strong> Pilih satu API yang banyak digunakan dengan spesifikasi OpenAPI yang bersih, kodekan perilaku terdokumentasinya sebagai entri basis pengetahuan pertama, dan turunkan allow list egress darinya.</li><li><strong>Lapisan cepat.</strong> Sebuah proxy egress yang menegakkan allow list secara inline, dengan buffer tahan, periksa, lepaskan.</li><li><strong>Lapisan lambat.</strong> Sebuah model yang mengonsumsi aliran data yang dicerminkan, membandingkan perilaku dengan spesifikasi, dan memancarkan pemutusan plus laporan insiden yang dapat dibaca.</li><li><strong>Pemeriksaan berulang.</strong> Sebuah penjadwal yang meledakkan dan memeriksa ulang komponen yang diadopsi pada interval tertentu, untuk menangkap korupsi yang tertunda.</li><li><strong>Ukur putusannya.</strong> Satu-satunya metrik yang penting di awal adalah tingkat false positive dan false negative dari si penilai terhadap korpus berlabel dari komponen yang tidak berbahaya dan yang jahat. Segala hal lainnya, appliance, basis pengetahuan multi-vendor, antarmukanya, mengikuti dari si penilai yang dapat dipercaya.</li></ol>
+<p>Peluangnya nyata dan jendelanya sempit. Titik buta yang dijelaskan di sini sudah diketahui oleh para pemain mapan dan sedang menutup: pemimpin kategori bergerak menuju analisis dinamis, dan scanner MCP pertama dirilis pada 2026. Posisi yang dapat dipertahankan adalah perpotongan yang masih terbuka: eksekusi dinamis, spesifikasi vendor sebagai kebenaran dasar, pemeriksaan ulang berkelanjutan, dan fokus pada permukaan yang terbaru dan paling sedikit tercakup, yaitu MCP dan tool agen AI.</p>
+<hr>
+<h2>11. Referensi</h2>
+<p>Sumber-sumber publik berikut mendukung klaim faktual di atas. Angka-angka berlaku pada saat penulisan di pertengahan 2026.</p>
+<ul><li>Socket, pendanaan Series C dan valuasi satu miliar dolar untuk pertahanan rantai pasok (2026).</li><li>Sonatype, State of the Software Supply Chain 2026, volume malware open source.</li><li>Unit 42, Palo Alto Networks, lanskap ancaman npm.</li><li>OpenSSF, package analysis, peledakan dinamis dalam sandbox gVisor.</li><li>Cisco, open source MCP Scanner untuk rantai pasok agen AI.</li><li>Elastic Security Labs, vektor serangan tool MCP dan rekomendasi pertahanan.</li><li>IBM, Cost of a Data Breach 2025.</li><li>Survei komunitas OWASP Top 10 2025.</li></ul>
+<hr>
+<p><em>KeySentinel adalah sebuah konsep dan arsitektur referensi yang dipublikasikan untuk didiskusikan. Ia menggambarkan apa yang dapat dan tidak dapat dibuktikan oleh sistem semacam itu, secara desain.</em></p>
+</main>
+<footer class="site-foot">
+  <p>KeySentinel, concept and reference architecture. Document available in 12 languages.</p>
+</footer>
+</body>
+</html>

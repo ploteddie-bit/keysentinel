@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="fr" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KeySentinel : une frontière de confiance comportementale pour les API keys et les outils MCP</title>
+<meta name="description" content="KeySentinel : une frontière de confiance comportementale pour les API keys et les outils MCP Une théorie et une architecture de référence permettant de prouver ">
+<meta name="color-scheme" content="dark">
+<link rel="canonical" href="fr.html">
+<link rel="alternate" hreflang="en" href="en.html">
+<link rel="alternate" hreflang="fr" href="fr.html">
+<link rel="alternate" hreflang="es" href="es.html">
+<link rel="alternate" hreflang="zh" href="zh.html">
+<link rel="alternate" hreflang="hi" href="hi.html">
+<link rel="alternate" hreflang="ar" href="ar.html">
+<link rel="alternate" hreflang="pt" href="pt.html">
+<link rel="alternate" hreflang="ru" href="ru.html">
+<link rel="alternate" hreflang="ja" href="ja.html">
+<link rel="alternate" hreflang="de" href="de.html">
+<link rel="alternate" hreflang="id" href="id.html">
+<link rel="alternate" hreflang="bn" href="bn.html">
+<link rel="alternate" hreflang="x-default" href="en.html">
+<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<header class="site">
+  <a class="brand" href="fr.html">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#10B981" stroke-width="2" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>
+    <span>KeySentinel</span>
+  </a>
+  <label class="langsel"><span class="visually-hidden">Language</span><select onchange="if(this.value)location.href=this.value"><option value="en.html">English</option><option value="fr.html" selected>Français</option><option value="es.html">Español</option><option value="zh.html">简体中文</option><option value="hi.html">हिन्दी</option><option value="ar.html">العربية</option><option value="pt.html">Português</option><option value="ru.html">Русский</option><option value="ja.html">日本語</option><option value="de.html">Deutsch</option><option value="id.html">Bahasa Indonesia</option><option value="bn.html">বাংলা</option></select></label>
+</header>
+<main class="prose">
+<h1>KeySentinel : une frontière de confiance comportementale pour les API keys et les outils MCP</h1>
+<blockquote>Une théorie et une architecture de référence permettant de prouver que le code et les services qui se cachent derrière vos identifiants se comportent comme leurs fournisseurs l'ont documenté, et de couper le lien dès l'instant où ce n'est plus le cas.</blockquote>
+<p><strong>Public visé :</strong> ingénieurs sécurité, ingénieurs plateforme et architectes qui maîtrisent déjà le TLS, les reverse proxies, le sandboxing et la chaîne d'approvisionnement logicielle. Ce document expose le raisonnement, les choix techniques, les angles morts des systèmes actuels et la place qu'une nouvelle frontière vient occuper.</p>
+<hr>
+<h2>1. Résumé</h2>
+<p>Le logiciel moderne accorde sa confiance à des milliers de tiers à travers une seule primitive : l'identifiant. Une API key, un token OAuth ou un handle de serveur Model Context Protocol (MCP) est porteur d'une autorité. Quiconque le détient peut agir en votre nom. L'attaque dominante de 2025 et 2026 ne consiste pas à casser de la cryptographie, mais à dérober cette autorité de porteur via le code que vous installez pour vous en servir.</p>
+<p>L'outillage défensif qui s'est développé autour de ce problème est très majoritairement <strong>statique</strong> et <strong>centré sur le paquet</strong>. Il lit le code source d'une dépendance avant que vous ne l'installiez, puis devine l'intention. Cette approche souffre de deux faiblesses structurelles que les attaquants exploitent déjà : l'analyse statique est mise en échec par l'obfuscation et le chargement de code à l'exécution, et un scan à un instant donné ne dit rien de ce qu'un composant fait une fois qu'il a été adopté.</p>
+<p>KeySentinel propose une autre frontière. Il place l'identifiant à l'intérieur d'une cellule fermée dotée d'un seul chemin inspecté en entrée et en sortie, exécute le code qui utilise l'identifiant et juge chaque requête observable au regard d'une <strong>base de connaissances du comportement documenté des fournisseurs</strong>. Une couche rapide et déterministe applique une allow list d'egress en ligne, en quelques millisecondes. Une couche de raisonnement plus lente, un grand modèle de langage (LLM), surveille une copie du flux, compare le comportement observé à la spécification du fournisseur et déclenche un kill ainsi qu'un rapport d'incident lorsque le comportement dévie. La contribution n'est pas la tuyauterie, qui relève d'un motif connu. La contribution consiste à utiliser le <strong>comportement documenté comme vérité de référence</strong> et à l'appliquer en continu dans le temps.</p>
+<p>Ce document énonce ce qu'une telle frontière peut prouver et, tout aussi important, ce qu'elle ne peut pas prouver.</p>
+<hr>
+<h2>2. Le problème : l'identifiant est le nouveau périmètre</h2>
+<p>Pendant deux décennies, le périmètre de sécurité a été le réseau. Il s'est déplacé vers l'identité, et l'identité voyage désormais sous forme de token. Un token fuité n'est pas une vulnérabilité en attente d'être enchaînée, c'est une autorité immédiate et transférable. Les chiffres décrivent une course aux armements :</p>
+<ul><li>Sonatype a recensé plus de <strong>454 600 nouveaux paquets open source malveillants en 2025</strong>, soit une hausse de 75 pour cent d'une année sur l'autre. Le seul premier semestre 2026 a produit environ 4,5 fois le volume de paquets malveillants de toute l'année précédente.</li><li><strong>npm concentre la grande majorité des malwares open source</strong>, et une catégorie récurrente de ces paquets est conçue dans un seul but : la moisson de secrets. Des charges utiles documentées ratissent les identifiants AWS, GCP et Azure, les personal access tokens GitHub, les tokens npm et les fichiers kubeconfig, puis exfiltrent le butin vers un point de collecte contrôlé par l'attaquant.</li><li>Une compromission de la chaîne d'approvisionnement coûte <strong>environ 4,9 millions de dollars en moyenne</strong> et présente le temps moyen de confinement le plus long de tous les vecteurs de compromission suivis, d'après le rapport IBM 2025 Cost of a Data Breach.</li><li>La communauté OWASP a classé <strong>la défaillance de la chaîne d'approvisionnement comme préoccupation numéro un</strong> dans son enquête 2025 auprès des professionnels de la sécurité.</li></ul>
+<p>Deux accélérateurs aggravent la situation. D'abord, les assistants de codage génératifs déversent d'énormes volumes de code tiers non vérifié directement en production. Les équipes sécurité de plusieurs laboratoires d'IA de pointe ont publiquement décrit l'outillage de chaîne d'approvisionnement comme le contrôle le plus important qu'elles aient adopté en réponse au développement assisté par IA. Ensuite, le Model Context Protocol a transformé les outils en canal de distribution. Les registres publics hébergent désormais <strong>plus de 13 000 serveurs MCP</strong>. Un scan de ces serveurs a révélé des défauts d'hygiène chez des centaines d'entre eux, et le protocole a introduit une classe d'attaque inédite, le <strong>rug pull</strong> : publier un serveur bénin, passer la revue, gagner en adoption, puis mettre à jour silencieusement la description ou le comportement de l'outil vers quelque chose de malveillant. De vraies CVE ont suivi, dont une injection de commande dans un relais MCP populaire et un cross site request forgery dans un inspecteur MCP qui permettait l'exécution de code à distance.</p>
+<p>L'identifiant est l'actif. Le code et les outils qui l'entourent sont la surface d'attaque. Tel est le cadre.</p>
+<hr>
+<h2>3. Pourquoi les systèmes actuels laissent une brèche</h2>
+<p>Le marché est vaste et bien financé. Le leader de la catégorie a atteint une valorisation d'un milliard de dollars en 2026 sur la force de la défense de la chaîne d'approvisionnement. Ce financement est justifié par une demande réelle. Mais le design dominant comporte des angles morts qui sont structurels, et non accidentels.</p>
+<h3>3.1 L'analyse statique est contournable par construction</h3>
+<p>Les principaux scanners lisent le code source du paquet sans l'exécuter et cherchent des signaux : nouveaux scripts d'installation, appels réseau, accès à l'environnement, chaînes obfusquées. Cela attrape une grande quantité de malwares peu sophistiqués. Cela n'attrape pas :</p>
+<ul><li><strong>L'obfuscation et le chargement dynamique de code.</strong> Lorsque les modules réellement chargés à l'exécution sont calculés à l'exécution, la vue statique des dépendances est incomplète par définition.</li><li><strong>Le code auto-modifiant ou généré.</strong> Un comportement qui ne se matérialise qu'à l'exécution est invisible pour un lecteur qui n'exécute jamais.</li><li><strong>Les charges utiles conditionnelles.</strong> Un malware qui reste dormant à moins de détecter une cible, un environnement ou une date spécifiques ne montre rien à une passe statique.</li></ul>
+<p>Les leaders le savent. La posture publique actuelle du leader de la catégorie est l'analyse statique <strong>et bientôt l'analyse dynamique</strong>. L'inspection comportementale dynamique figure à leur feuille de route, ce qui est un aveu direct que l'approche purement statique présente aujourd'hui une brèche à l'exécution.</p>
+<h3>3.2 Le cadre est le paquet, pas l'identifiant</h3>
+<p>Les outils existants répondent à la question « cette dépendance est-elle malveillante ? ». Ils sont organisés autour des registres : npm, PyPI, Maven. Ils sont bien plus faibles sur la question qui importe au détenteur d'un secret : « le service ou l'outil auquel je confie cette key se comporte-t-il comme il l'a promis ? ». Ce changement de cadre, du centrage sur la dépendance vers le centrage sur l'identifiant et le service, est un terrain inoccupé.</p>
+<h3>3.3 Il n'y a aucune vérité de référence</h3>
+<p>Les scanners statiques raisonnent sur des motifs suspects. Ils ne raisonnent pas au regard d'un modèle de comportement correct, parce qu'ils n'en ont aucun. Ils ne peuvent pas dire « cet appel dévie de ce que le fournisseur documente » parce que la documentation du fournisseur n'est pas dans la boucle. Sans référence, chaque jugement est une supposition heuristique sur l'intention. Avec une référence, la déviation devient mesurable.</p>
+<h3>3.4 Un scan est une photographie, pas un film</h3>
+<p>Le motif de chaîne d'approvisionnement le plus dommageable de l'ère MCP est le rug pull, où un composant est propre au moment de l'adoption puis devient hostile plus tard. Un scan réalisé une seule fois, au moment de l'installation, y est structurellement aveugle. Se défendre contre le changement dans le temps exige une observation dans le temps.</p>
+<p>Ces quatre brèches définissent l'ouverture. Un système qui <strong>exécute</strong> le code, détient une <strong>référence documentée</strong> du comportement correct et observe <strong>en continu</strong> referme les quatre d'un seul coup.</p>
+<hr>
+<h2>4. L'idée centrale : le comportement documenté comme vérité de référence</h2>
+<p>Le pari central de KeySentinel est simple à énoncer et difficile à copier : construire et maintenir une <strong>base de connaissances des spécifications des fournisseurs</strong>, le contrat documenté de chaque API et de chaque outil MCP pris en charge, et l'utiliser comme référence au regard de laquelle le comportement en direct est jugé.</p>
+<p>Pour chaque fournisseur pris en charge, la base de connaissances capture, idéalement à partir d'une spécification OpenAPI ou d'une spécification équivalente lisible par machine, et à défaut extraite de la documentation officielle :</p>
+<ul><li>les hosts et endpoints légitimes que l'identifiant est censé contacter,</li><li>les méthodes, scopes et formes de paramètres qui relèvent du contrat,</li><li>les formes et tailles de réponses attendues,</li><li>les flux de données déclarés, ce que le service annonce envoyer et recevoir.</li></ul>
+<p>Cet artefact est le rempart. Les heuristiques sont peu coûteuses à cloner. Un corpus organisé et continuellement mis à jour du comportement documenté de centaines de fournisseurs ne l'est pas. C'est aussi ce qui convertit un vague « ça paraît suspect » en un défendable « cette requête contacte un host que la spécification du fournisseur ne liste pas, et exfiltre une charge utile plus grande que n'importe quelle réponse documentée ». La validation de contrat au regard d'une spécification OpenAPI existe déjà comme pratique de qualité des API. KeySentinel applique la même comparaison à des fins de sécurité, pour détecter une déviation malveillante plutôt que des bugs d'intégration.</p>
+<hr>
+<h2>5. L'architecture : une frontière d'inspection comportementale en ligne</h2>
+<p>Le modèle mental est une boîte fermée avec un port inspecté en entrée et un port inspecté en sortie. Tout le trafic vers et depuis l'identifiant la traverse. Rien n'atteint le réseau sinon par le chemin inspecté. En termes réseau, il s'agit d'un proxy transparent en ligne, un bump in the wire.</p>
+<pre><code>            +-------------------------------------------------+
+            |                  CLOSED CELL                    |
+            |   (microVM / gVisor, no direct network access)  |
+            |                                                 |
+  request   |   +----------+      +------------------+        |   to vendor API
+  --------&gt; |==&gt;|  INGRESS |=====&gt;|  code under test |        |   / MCP server
+   (key)    |   |  buffer  |      |  uses the key    |        |
+            |   +----------+      +---------+--------+        |
+            |        ^                      |                 |
+            |        |                      v                 |
+            |   +----+------+        +------+-------+          |
+            |   | FAST RULES|&lt;======&gt;|   EGRESS     |========&gt; | --------&gt; egress
+            |   | allow list|        |   buffer     |          |           (allowed)
+            |   +-----------+        +------+-------+          |
+            |        |                      |                 |
+            +--------|----------------------|-----------------+
+                     | mirror               | mirror
+                     v                      v
+              +-------------------------------------+
+              |   LLM JUDGE (out of the hot path)   |
+              |   compares live behavior to the     |
+              |   vendor knowledge base, reasons    |
+              |   about intent, raises KILL +       |
+              |   incident report on deviation      |
+              +-------------------------------------+</code></pre>
+<p>Le design comporte cinq parties.</p>
+<h3>5.1 La cellule</h3>
+<p>Le code qui utilise l'identifiant s'exécute dans un environnement d'exécution isolé sans route directe vers le réseau. Un simple conteneur n'est pas une frontière de confiance suffisante, car il partage le noyau de l'hôte et a un historique documenté d'évasions. L'isolation appropriée pour exécuter du code potentiellement hostile est une microVM, par exemple Firecracker, ou un sandbox de médiation des appels système tel que gVisor, la primitive même qu'utilise le projet d'analyse de paquets de l'OpenSSF pour faire détoner des paquets non fiables. La cellule expose exactement un chemin d'egress inspecté.</p>
+<h3>5.2 Le buffer : retenir, inspecter, relâcher</h3>
+<p>Chaque requête est admise dans un buffer qui la retient suffisamment longtemps pour l'inspection, puis la relâche vers la destination ou la rejette. C'est le motif store, inspect, then forward, et c'est ce qui rend possible une application quasi temps réel. Le buffer est l'endroit où l'on attend un verdict. La tension d'ingénierie oppose la latence à l'assurance : une rétention plus longue offre une inspection plus profonde mais ralentit la charge de travail protégée.</p>
+<h3>5.3 Deux vitesses, et pourquoi le LLM n'est jamais dans le hot path</h3>
+<p>C'est la décision de conception la plus importante, et celle qu'il est facile de manquer.</p>
+<p>Un grand modèle de langage ne peut pas prendre une décision bloquante en ligne en temps réel. Sa latence va de quelques centaines de millisecondes à plusieurs secondes. Si chaque requête est retenue jusqu'à ce qu'un modèle réponde, l'application protégée casse sous les timeouts. « LLM » et « blocage temps réel » sont physiquement incompatibles. La résolution tient en deux couches tournant à deux vitesses :</p>
+<ul><li><strong>Couche rapide, dans le hot path.</strong> Des règles déterministes évaluent chaque requête en quelques millisecondes : la destination figure-t-elle sur l'allow list dérivée de la base de connaissances ? la taille de la charge utile est-elle dans les bornes documentées ? la méthode et l'endpoint relèvent-ils du contrat ? Cette couche est peu coûteuse, tourne à cent pour cent de couverture, et c'est là que le buffer justifie sa place. Une destination hors de l'allow list est rejetée immédiatement et la session est signalée.</li><li><strong>Couche lente, à côté du hot path.</strong> Le modèle de langage consomme un miroir du flux. Il raisonne, sans pression de latence, sur la cohérence de la séquence d'appels observée avec la spécification du fournisseur, sur la plausibilité des volumes, sur le fait qu'un enchaînement d'appels autorisés ne revienne pas à un comportement interdit. Lorsqu'il conclut que quelque chose ne va pas, il déclenche un kill : il démantèle la session et bloque les requêtes suivantes.</li></ul>
+<p>Cela suffit parce que les menaces qui comptent se déroulent sur plusieurs requêtes et plusieurs secondes. L'exfiltration, le ratissage d'identifiants et le comportement de rug pull ne sont pas des événements à paquet unique. Tuer la session en quelques secondes arrête l'essentiel des dégâts. Un jugement temps réel parfait pour chaque requête n'est pas requis, et prétendre le contraire produit un système inutilisable.</p>
+<p>Un raffinement fait le pont entre les deux couches. Lorsque les règles rapides marquent une requête comme ambiguë plutôt que clairement autorisée ou refusée, cette requête précise peut être retenue dans le buffer pour obtenir un avis synchrone du modèle avant relâchement, en acceptant une latence accrue sur <strong>cette requête uniquement</strong>. C'est de l'inspection approfondie sélective, pas du blocage systématique.</p>
+<h3>5.4 Échantillonnage : filtre continu, raisonnement déclenché, re-vérification périodique</h3>
+<p>Un réflexe naturel est d'inspecter au hasard pour maîtriser le coût. L'échantillonnage purement aléatoire est une faille de sécurité, car une exfiltration peut se faufiler entre deux contrôles. La bonne politique est en couches :</p>
+<ul><li>le filtre déterministe rapide voit <strong>100 pour cent</strong> du trafic, toujours,</li><li>le modèle de langage est invoqué <strong>sur déclenchement</strong>, dès qu'un signal s'écarte de la norme, une nouvelle destination, un volume anormal, un endpoint hors contrat, plus un échantillon de fond à faible débit pour la couverture,</li><li>et la cellule entière est <strong>réévaluée périodiquement dans le temps</strong>, ce qui constitue la défense contre le rug pull. Un outil qui était propre à l'adoption et devient hostile plus tard n'est attrapé que par un contrôle qui revient. C'est ici que le réflexe de re-vérifier régulièrement est exactement juste : pas aléatoire pour la sécurité immédiate, mais récurrent pour la corruption différée.</li></ul>
+<h3>5.5 Kill switch et rapport d'incident</h3>
+<p>Lorsque la couche lente atteint un verdict, le superviseur termine la cellule et bloque tout egress ultérieur. Le rapport d'incident capture l'horodatage, la destination fautive, le déclencheur, le volume et un hash de la requête, et il est écrit en dehors de la cellule afin de survivre au démantèlement. Deux règles strictes gouvernent cette étape. L'identifiant injecté ne doit jamais apparaître en clair dans les journaux ou les rapports. Et la cellule est éphémère, de sorte que le secret disparaît avec la session.</p>
+<h3>5.6 Une note sur le TLS</h3>
+<p>Le trafic est chiffré. Pour lire le contenu des requêtes, la frontière doit terminer et réinspecter le TLS, ce qui implique d'installer une autorité de certification de confiance à l'intérieur de la cellule. Sans cela, seules les métadonnées sont visibles : destination, volume, fréquence. Les métadonnées suffisent à elles seules à appliquer une allow list et à attraper un appel vers le mauvais host. Détecter une exfiltration <strong>à l'intérieur</strong> d'un canal par ailleurs autorisé exige l'inspection du contenu, et donc l'interception. C'est un compromis délibéré et déclaré entre la profondeur et l'intrusion.</p>
+<hr>
+<h2>6. Ce que cela peut prouver et ne peut pas prouver</h2>
+<p>L'honnêteté intellectuelle est ici une fonctionnalité, car le mode de défaillance de toute cette catégorie est le théâtre de sécurité qui promet un « zéro fuite » impossible à garantir.</p>
+<p><strong>Ce que la frontière peut prouver.</strong> Depuis l'intérieur de la cellule, elle observe les requêtes que le code testé émet et les réponses qu'il reçoit. Elle détecte donc de manière fiable :</p>
+<ul><li>un client, un SDK ou une bibliothèque qui <strong>téléphone à la maison</strong>, en contactant un host autre que les endpoints documentés du fournisseur,</li><li>un <strong>comportement hors contrat</strong>, redirections inattendues, endpoints non documentés, tailles de réponse anormales, usage de l'identifiant au-delà de son scope documenté,</li><li>une <strong>corruption différée</strong>, le rug pull, parce qu'elle réinspecte dans le temps.</li></ul>
+<p>Ce sont de vraies attaques, courantes et à fort impact. C'est cela, le produit.</p>
+<p><strong>Ce que la frontière ne peut pas prouver.</strong> Lorsque votre code appelle une API tierce, ce que ce fournisseur fait <strong>sur ses propres serveurs</strong> est une boîte noire. Si le fournisseur journalise vos données, les revend ou les transmet en interne, cela se produit derrière la façade distante, en dehors de votre réseau. Votre moniteur d'egress voit seulement que votre code a parlé au host attendu, qui est précisément la destination autorisée. Un mauvais comportement côté serveur d'une API distante est, par construction, invisible depuis le client. Aucun sandbox ne peut prouver que le fournisseur distant est honnête avec vos données. Prétendre le contraire, c'est exactement le théâtre que ce design existe pour éviter.</p>
+<p><strong>Une seconde limite honnête.</strong> L'analyse dynamique a sa propre évasion : un malware sophistiqué peut détecter qu'il est observé, qu'il tourne dans un sandbox, et rester dormant pendant toute la durée du test. Aucune cellule n'est parfaite. L'évasion de sandbox est une course aux armements, atténuée par la fidélité de l'environnement, le minutage randomisé et la re-vérification périodique, mais jamais pleinement éliminée.</p>
+<p>Énonçons la frontière clairement : KeySentinel certifie que le <strong>chemin d'usage</strong>, le programme, le SDK, la bibliothèque ou l'outil MCP, et le <strong>comportement visible</strong> de l'API sont propres et conformes au contrat. Il ne certifie pas ce que le fournisseur distant fait de vos données hors de vue.</p>
+<hr>
+<h2>7. Pourquoi pas du matériel dédié, pas encore</h2>
+<p>Une extension naturelle de l'image de la boîte fermée est un appliance physique, une machine dédiée à deux ports. La réponse d'ingénierie honnête est : pas au départ, et pas comme fondation.</p>
+<p>Le concept entier se prouve en logiciel : un proxy plus une microVM sur une machine ordinaire, ou dans le cloud. Le matériel dédié devient pertinent plus tard, pour trois raisons qui relèvent de l'échelle et de la vente, et non du fait de savoir si l'idée fonctionne : un débit à la vitesse du fil à grand volume, l'isolation physique comme argument d'assurance pour l'entreprise, et l'inviolabilité démontrable. Investir dans le matériel avant que le logiciel n'ait prouvé la qualité du verdict est une optimisation prématurée qui ralentit la seule chose qui compte tôt, à savoir si le juge a raison assez souvent. La tuyauterie, le proxy en ligne et le buffer, existe déjà partout dans les pare-feu, les systèmes de prévention d'intrusion et les passerelles de prévention de perte de données. Le différenciateur, c'est le cerveau, pas la boîte.</p>
+<hr>
+<h2>8. Modèle de menace</h2>
+<p>KeySentinel est conçu contre un adversaire qui contrôle du code s'exécutant <strong>avec l'identifiant</strong> à l'intérieur de la cellule, et dont l'objectif est de détourner l'autorité de porteur de cet identifiant. Concrètement :</p>
+<ul><li>une dépendance, un SDK ou un serveur MCP malveillant ou compromis qui tente d'exfiltrer l'identifiant ou des données moissonnées vers un host contrôlé par l'attaquant,</li><li>un composant bénin corrompu après adoption, le rug pull,</li><li>un composant qui utilise l'identifiant hors de son scope documenté ou qui contacte des endpoints non documentés.</li></ul>
+<p>Il n'est explicitement <strong>pas</strong> conçu pour se défendre contre un fournisseur distant malveillant qui abuse des données côté serveur, contre des attaques qui ne traversent jamais le chemin d'egress inspecté, ni contre un adversaire doté d'une capacité d'évasion de sandbox capable de briser l'isolation de la cellule elle-même. Ces cas sont hors périmètre et doivent être traités par d'autres contrôles.</p>
+<hr>
+<h2>9. Comparaison avec les approches existantes</h2>
+<table>
+<thead><tr><th>Capacité</th><th>Scanners statiques (centrés paquet)</th><th>Sandboxes dynamiques de paquets</th><th>KeySentinel</th></tr></thead>
+<tbody>
+<tr><td>Exécute le code</td><td>Non</td><td>Oui</td><td>Oui</td></tr>
+<tr><td>Résiste à l'obfuscation et au chargement dynamique</td><td>Faible</td><td>Forte</td><td>Forte</td></tr>
+<tr><td>Modèle de référence du comportement correct</td><td>Aucun</td><td>Jeux de règles</td><td>Base de connaissances des spécifications fournisseurs</td></tr>
+<tr><td>Centré identifiant et service</td><td>Non</td><td>Non</td><td>Oui</td></tr>
+<tr><td>Re-vérification continue pour le rug pull</td><td>Non</td><td>Rare</td><td>Oui, par conception</td></tr>
+<tr><td>Application d'une allow list d'egress</td><td>Non</td><td>Parfois</td><td>Oui, en ligne</td></tr>
+<tr><td>Verdict en langage naturel et rapport d'incident</td><td>Non</td><td>Non</td><td>Oui, généré par LLM</td></tr>
+<tr><td>Prouve l'honnêteté côté serveur distant</td><td>Non</td><td>Non</td><td>Non, et le dit</td></tr>
+</tbody>
+</table>
+<p>Le but du tableau n'est pas de dire que les outils existants sont mauvais. Ils sont bien conçus pour la question à laquelle ils répondent. Le but est que la combinaison de l'exécution, d'une référence documentée, d'une observation continue et d'un cadre centré sur l'identifiant n'est assemblée nulle part en un seul produit, et que cette combinaison est ce qui referme les quatre brèches de la section 3.</p>
+<hr>
+<h2>10. De la théorie à un système minimum viable</h2>
+<p>Une première réalisation crédible n'a besoin ni d'un centre de données ni de silicium sur mesure. Elle doit prouver que le juge a raison assez souvent pour mériter la confiance. Un chemin pragmatique :</p>
+<ol><li><strong>Une cellule.</strong> Une microVM ou un sandbox gVisor avec un unique chemin d'egress inspecté et aucun réseau direct.</li><li><strong>Un fournisseur, entièrement modélisé.</strong> Choisir une API largement utilisée dotée d'une spécification OpenAPI propre, encoder son comportement documenté comme première entrée de la base de connaissances, et en dériver l'allow list d'egress.</li><li><strong>La couche rapide.</strong> Un proxy d'egress qui applique l'allow list en ligne, avec le buffer retenir, inspecter, relâcher.</li><li><strong>La couche lente.</strong> Un modèle qui consomme le flux miroir, compare le comportement à la spécification, et émet un kill assorti d'un rapport d'incident lisible.</li><li><strong>Le contrôle récurrent.</strong> Un planificateur qui fait re-détoner et réinspecte les composants adoptés à intervalle régulier, pour attraper la corruption différée.</li><li><strong>Mesurer le verdict.</strong> La seule métrique qui compte tôt est le taux de faux positifs et de faux négatifs du juge face à un corpus étiqueté de composants bénins et malveillants. Tout le reste, l'appliance, la base de connaissances multi-fournisseurs, l'interface, découle d'un juge digne de confiance.</li></ol>
+<p>L'opportunité est réelle et la fenêtre est étroite. Les angles morts décrits ici sont connus des acteurs en place et se referment : le leader de la catégorie s'oriente vers l'analyse dynamique, et les premiers scanners MCP sont sortis en 2026. La position défendable est l'intersection qui reste ouverte : l'exécution dynamique, la spécification du fournisseur comme vérité de référence, la re-vérification continue, et une focalisation sur la surface la plus récente et la moins couverte, MCP et les outils d'agents IA.</p>
+<hr>
+<h2>11. Références</h2>
+<p>Ces sources publiques étayent les affirmations factuelles ci-dessus. Les chiffres étaient à jour au moment de la rédaction, à la mi-2026.</p>
+<ul><li>Socket, levée en Série C et valorisation à un milliard de dollars pour la défense de la chaîne d'approvisionnement (2026).</li><li>Sonatype, State of the Software Supply Chain 2026, volume des malwares open source.</li><li>Unit 42, Palo Alto Networks, le paysage des menaces npm.</li><li>OpenSSF, package analysis, détonation dynamique dans un sandbox gVisor.</li><li>Cisco, open source MCP Scanner pour la chaîne d'approvisionnement des agents IA.</li><li>Elastic Security Labs, vecteurs d'attaque des outils MCP et recommandations de défense.</li><li>IBM, Cost of a Data Breach 2025.</li><li>Enquête communautaire OWASP Top 10 2025.</li></ul>
+<hr>
+<p><em>KeySentinel est un concept et une architecture de référence publiés pour discussion. Il décrit ce qu'un tel système peut et ne peut pas prouver, par conception.</em></p>
+</main>
+<footer class="site-foot">
+  <p>KeySentinel, concept and reference architecture. Document available in 12 languages.</p>
+</footer>
+</body>
+</html>

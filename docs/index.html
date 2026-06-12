@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KeySentinel, A Behavioral Trust Boundary for API Keys and MCP Tools</title>
+<meta name="description" content="Concept and reference architecture for verifying that the code behind your API keys and MCP tools behaves as documented.">
+<meta name="color-scheme" content="dark">
+<link rel="alternate" hreflang="en" href="en.html">
+<link rel="alternate" hreflang="fr" href="fr.html">
+<link rel="alternate" hreflang="es" href="es.html">
+<link rel="alternate" hreflang="zh" href="zh.html">
+<link rel="alternate" hreflang="hi" href="hi.html">
+<link rel="alternate" hreflang="ar" href="ar.html">
+<link rel="alternate" hreflang="pt" href="pt.html">
+<link rel="alternate" hreflang="ru" href="ru.html">
+<link rel="alternate" hreflang="ja" href="ja.html">
+<link rel="alternate" hreflang="de" href="de.html">
+<link rel="alternate" hreflang="id" href="id.html">
+<link rel="alternate" hreflang="bn" href="bn.html">
+<link rel="alternate" hreflang="x-default" href="en.html">
+<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+<link rel="stylesheet" href="assets/style.css">
+<script>
+(function(){
+  var supported = ["en","fr","es","zh","hi","ar","pt","ru","ja","de","id","bn"];
+  var pref = (navigator.languages || [navigator.language || 'en']);
+  for (var i=0;i<pref.length;i++){
+    var c = (pref[i]||'').slice(0,2).toLowerCase();
+    if (supported.indexOf(c) !== -1){ location.replace(c + '.html'); return; }
+  }
+  location.replace('en.html');
+})();
+</script>
+</head>
+<body>
+<main class="prose">
+<h1>KeySentinel</h1>
+<p>Choose a language:</p>
+<ul class="lang-index">
+<li><a href="en.html" lang="en">English</a></li>
+<li><a href="fr.html" lang="fr">Français</a></li>
+<li><a href="es.html" lang="es">Español</a></li>
+<li><a href="zh.html" lang="zh">简体中文</a></li>
+<li><a href="hi.html" lang="hi">हिन्दी</a></li>
+<li><a href="ar.html" lang="ar">العربية</a></li>
+<li><a href="pt.html" lang="pt">Português</a></li>
+<li><a href="ru.html" lang="ru">Русский</a></li>
+<li><a href="ja.html" lang="ja">日本語</a></li>
+<li><a href="de.html" lang="de">Deutsch</a></li>
+<li><a href="id.html" lang="id">Bahasa Indonesia</a></li>
+<li><a href="bn.html" lang="bn">বাংলা</a></li>
+</ul>
+</main>
+</body>
+</html>
