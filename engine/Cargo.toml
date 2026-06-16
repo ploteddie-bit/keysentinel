@@ -1,0 +1,49 @@
+[package]
+name = "keysentinel"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "CC-BY-NC-ND-4.0"
+description = "A behavioral trust boundary for API keys and MCP tools: an inline inspection proxy with two-speed enforcement judged against a vendor-specification knowledge base."
+repository = "https://github.com/ploteddie-bit/keysentinel"
+readme = "README.md"
+publish = false
+
+[[bin]]
+name = "keysentinel"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "process", "sync", "time", "signal"] }
+httparse = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+anyhow = "1"
+sha2 = "0.10"
+time = { version = "0.3", default-features = false, features = ["std", "formatting"] }
+
+# Slow-layer LLM judge (Ollama / OpenAI-compatible). Optional, on by default.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
+
+# Deep TLS inspection (man-in-the-middle with a local CA). Optional, off by default.
+tokio-rustls = { version = "0.26", optional = true }
+rustls = { version = "0.23", optional = true }
+rcgen = { version = "0.13", default-features = false, features = ["pem", "ring", "x509-parser"], optional = true }
+rustls-pemfile = { version = "2", optional = true }
+webpki-roots = { version = "1", optional = true }
+
+[features]
+default = ["llm"]
+llm = ["dep:reqwest"]
+mitm = ["dep:tokio-rustls", "dep:rustls", "dep:rcgen", "dep:rustls-pemfile", "dep:webpki-roots"]
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }
+
+[profile.release]
+lto = "thin"
+strip = true
