@@ -33,6 +33,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Provide the Node runtime required by the systemd unit
+        shell: bash
+        run: |
+          if [[ ! -e /usr/bin/node ]]; then
+            sudo -n ln -s "$(command -v node)" /usr/bin/node
+          fi
+          /usr/bin/node -e 'if (Number(process.versions.node.split(".")[0]) < 22) process.exit(1)'
       - name: Package and test the staging release
         run: bash gateway/release.sh
       - uses: actions/upload-artifact@v4
