@@ -1,0 +1,33 @@
+[Unit]
+Description=KeySentinel read-only account gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=keysentinel
+Group=keysentinel-callers
+SupplementaryGroups=keysentinel-config
+RuntimeDirectory=keysentinel
+RuntimeDirectoryMode=0750
+UMask=0007
+ExecStart=/usr/bin/node /opt/keysentinel/current/server.mjs /etc/keysentinel /run/keysentinel/gateway.sock
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=8
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+LimitCORE=0
+MemoryMax=256M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

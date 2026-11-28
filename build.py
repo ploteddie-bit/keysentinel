@@ -14,6 +14,7 @@ import html
 import re
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
 CONTENT = ROOT / "content"
@@ -35,6 +36,8 @@ NATIVE = {
     "bn": "বাংলা",
 }
 ORDER = ["en", "fr", "es", "zh", "hi", "ar", "pt", "ru", "ja", "de", "id", "bn"]
+HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
+LANG_CODE = re.compile(r"[a-z]{2,3}(?:-[a-zA-Z0-9]{2,8})*")
 
 
 def parse_front_matter(text):
@@ -52,19 +55,41 @@ def parse_front_matter(text):
     return meta, text
 
 
+def safe_link(target):
+    if (not target or target.startswith('//') or '\\' in target
+            or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in target)):
+        return False
+    try:
+        url = urlsplit(target)
+        return not url.scheme or (url.scheme in {'http', 'https'} and bool(url.hostname))
+    except ValueError:
+        return False
+
+
+def emphasis(escaped):
+    escaped = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", escaped)
+    return re.sub(r"\*([^*]+)\*", r"<em>\1</em>", escaped)
+
+
 def inline(text):
-    text = html.escape(text, quote=False)
-    parts = re.split(r"(`[^`]+`)", text)
-    out = []
-    for p in parts:
-        if len(p) >= 2 and p.startswith("`") and p.endswith("`"):
-            out.append("<code>" + p[1:-1] + "</code>")
+    tokens = []
+
+    def protect(match):
+        code, label, target = match.groups()
+        if code is not None:
+            token = '<code>' + code + '</code>'
         else:
-            p = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r'<a href="\2" rel="noopener">\1</a>', p)
-            p = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", p)
-            p = re.sub(r"\*([^*]+)\*", r"<em>\1</em>", p)
-            out.append(p)
-    return "".join(out)
+            token = emphasis(label)
+            target = html.unescape(target)
+            if safe_link(target):
+                token = f'<a href="{html.escape(target, quote=True)}" rel="noopener">{token}</a>'
+        tokens.append(token)
+        return '<token>'
+
+    escaped = html.escape(text, quote=False)
+    marked = re.sub(r"`([^`]+)`|\[([^\]]+)\]\(([^)]+)\)", protect, escaped)
+    replacements = iter(tokens)
+    return re.sub('<token>', lambda _: next(replacements), emphasis(marked))
 
 
 def md_to_html(body):
@@ -121,7 +146,7 @@ def md_to_html(body):
             continue
 
         # heading
-        m = re.match(r"^(#{1,6})\s+(.*)$", line)
+        m = HEADING.match(stripped)
         if m:
             lvl = len(m.group(1))
             out.append(f"<h{lvl}>" + inline(m.group(2).strip()) + f"</h{lvl}>")
@@ -175,7 +200,7 @@ def _is_block_start(s):
         s.startswith("```")
         or s.startswith("|")
         or s == "---"
-        or re.match(r"^#{1,6}\s+", s)
+        or HEADING.match(s)
         or s.startswith(">")
         or re.match(r"^[-*]\s+", s)
         or re.match(r"^\d+\.\s+", s)
@@ -281,6 +306,8 @@ def main():
     docs = {}
     for path in sources:
         code = path.stem.split(".")[-1]
+        if not LANG_CODE.fullmatch(code):
+            raise ValueError(f"Invalid article language: {code}")
         meta, body = parse_front_matter(path.read_text(encoding="utf-8"))
         docs[code] = {
             "title": meta.get("title", "KeySentinel"),
@@ -298,8 +325,8 @@ def main():
         desc = re.sub(r"<[^>]+>", "", content)
         desc = re.sub(r"\s+", " ", desc).strip()[:160]
         page = PAGE.format(
-            lang=d["lang"],
-            dir=d["dir"],
+            lang=html.escape(d["lang"], quote=True),
+            dir=html.escape(d["dir"], quote=True),
             title=html.escape(d["title"]),
             desc=html.escape(desc, quote=True),
             hreflang=hreflang_links(available),
@@ -319,6 +346,13 @@ def main():
         INDEX.format(hreflang=hreflang_links(available), links=links, codes=codes),
         encoding="utf-8",
     )
+
+    manifest = OUT / '.generated-languages'
+    previous = set(manifest.read_text(encoding='utf-8').splitlines()) if manifest.exists() else set()
+    for retired in previous.difference(docs):
+        if LANG_CODE.fullmatch(retired):
+            (OUT / f'{retired}.html').unlink(missing_ok=True)
+    manifest.write_text(''.join(f'{code}\n' for code in sorted(docs)), encoding='utf-8')
 
     print(f"Built {len(docs)} language pages + index into {OUT}")
     print("Languages:", ", ".join(available))

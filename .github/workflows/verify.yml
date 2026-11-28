@@ -1,0 +1,42 @@
+name: Verify
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  site:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s tests -v
+      - run: python3 build.py
+      - name: Check published output, including new pages
+        run: |
+          changes=$(git status --porcelain --untracked-files=all -- docs/)
+          if [ -n "$changes" ]; then
+            printf '%s\n' "$changes"
+            exit 1
+          fi
+  isolated-demo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux sandbox tool if absent
+        run: |
+          if ! command -v bwrap >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y bubblewrap
+          fi
+      - name: Verify vendor receipts and replay the redacted trace
+        shell: bash
+        run: python3 demo/run.py | python3 demo/evaluate.py --observe
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Package and test the staging release
+        run: bash gateway/release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: keysentinel-staging-${{ github.sha }}
+          path: dist/keysentinel-gateway-*
+          if-no-files-found: error

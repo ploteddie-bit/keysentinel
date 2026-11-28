@@ -2,11 +2,28 @@
 
 **A behavioral trust boundary for API keys and MCP tools.**
 
-This repository holds a concept and reference architecture, published as a technical article for security and platform engineers. It explains a different way to answer a question the current tooling answers poorly: *does the code and the service behind my credential behave the way its vendor documented, and can I cut the line the instant it does not?*
+This repository contains a reference architecture and a runnable Linux staging candidate. The article describes a broader security system; the gateway implements one read-only account lookup, not the entire architecture.
 
 The article walks through the problem (the credential is the new perimeter), the blind spots of today's static, package centric scanners, the core idea (using documented vendor behavior as ground truth), and a concrete inline inspection architecture: a closed cell with one inspected path in and out, a hold-inspect-release buffer, a fast deterministic egress filter, and a slower LLM judge that reasons against a knowledge base of vendor specifications and triggers a kill plus an incident report on deviation. It is explicit about what such a system can and cannot prove.
 
 > Concept et architecture de référence pour vérifier que le code et le service derrière une clé API ou un outil MCP se comportent comme leur documentation le promet, et couper la connexion à la première dérive. L'article est disponible en 12 langues.
+
+## Gateway deployment
+
+| Item | Current record |
+| --- | --- |
+| Candidate | `keysentinel-gateway-1c599ecd17d8f02d.tgz` |
+| SHA-256 | `1c599ecd17d8f02d792a829e28fed14e06d328495eec202c2b5573f01393cd55` |
+| Verified | Extracted package tested under WSL with a local HTTPS provider, disposable credentials and two client certificates. |
+| Remote staging | Pending target selection. No remote installation or real-provider acceptance has been recorded. |
+
+From the directory containing the archive on Linux, check the candidate against the recorded digest before installation:
+
+```bash
+printf '%s  %s\n' '1c599ecd17d8f02d792a829e28fed14e06d328495eec202c2b5573f01393cd55' 'keysentinel-gateway-1c599ecd17d8f02d.tgz' | sha256sum --check -
+```
+
+Use the [operator guide](gateway/OPERATIONS.md) to install the **same archive** on the designated Linux host. The CI workflow packages the gateway; publishing the static article or a CI artifact does not start the service. Mark staging live only after recording the target environment, deployed digest, authenticated readiness check, expected account lookup and direct-egress denial from the deployed client. Do not record keys or tokens here.
 
 ## Read the article
 
@@ -44,6 +61,36 @@ The translations are AI generated from the English master. For any language with
 
 ## Status and license
 
-This is a published concept, not a product. It deliberately states the boundary of what the approach can prove (the path of use and the visible behavior of an API) versus what it cannot (what a remote vendor does with your data on its own servers).
+| Status | Scope |
+| --- | --- |
+| Implemented and tested | Static site builder, link handling, retired translation cleanup, and reproducible publication checks. |
+| Implemented and tested locally | One Linux network-isolated demo client, one relay, one fake vendor and one allowlisted operation. No real API keys or external services. |
+| Staging candidate | Independent mTLS gateway for one read-only account lookup, live credential rotation, per-client revocation, a versioned archive and Linux service unit. See [operator guide](gateway/OPERATIONS.md). Real-provider and target-host acceptance are required before rollout. |
+| Evaluation only | Out-of-band trace replay, a deterministic control and an optional local Ollama adapter. No model can stop or modify a request. |
+| Proposed, not implemented | A general-purpose proxy, TLS inspection, hostile-code containment, vendor specification ingestion, live LLM monitoring, incident response and a kill switch. |
+
+Run the regressions from the repository root with `python -m unittest discover -s tests -v`. After editing articles, run `python build.py` and include the generated output and language manifest. CI also checks for new, changed or removed files under `docs/`.
+
+### Isolated demo
+
+In Linux or WSL with Python 3.9+, `/usr/bin/python3`, Bubblewrap (`bwrap`) and working unprivileged namespaces, run:
+
+```bash
+python3 demo/run.py
+```
+
+The client sends a host, method and path over a Unix socket. Only `GET vendor.test/v1/status` maps to the trusted relay's fixed loopback API. The relay supplies an ephemeral fake credential; the client never sees it. The program exits unsuccessfully unless the vendor records exactly one authorized call, the three policy deviations are refused, direct access fails, and stopping the relay leaves no path to the API. No daemon is left running. This is a test of that route with a controlled client, not a sandbox for running untrusted packages.
+
+### Observation only
+
+```bash
+python3 demo/evaluate.py
+python3 demo/run.py | python3 demo/evaluate.py --observe
+python3 demo/evaluate.py --model INSTALLED_LOCAL_MODEL
+```
+
+The first command compares rules alone with rules plus a deterministic burst detector on six labeled synthetic sessions. The second reads a real demo trace after the relay exits. The third requires an already installed model served locally by Ollama; no model is installed by the demo. Only elapsed milliseconds and the policy verdict per request are passed to a judge. Labels, paths, bodies and credentials are not passed. `rule_at_ms` and `shadow_at_ms` are trace timestamps; `replay_compute_ms` is separate wall-clock processing time, not a production detection SLA.
+
+The corpus deliberately includes a legitimate burst and misuse with the same observable pattern. Report false positives and misses, not just additional detections. Before proposing enforcement, agree thresholds on an independent representative corpus and measure live delay. An alert cannot undo a request that has already reached the vendor.
 
 Licensed under **Creative Commons Attribution NonCommercial NoDerivatives 4.0 International (CC BY-NC-ND 4.0)**. See [`LICENSE`](LICENSE).
