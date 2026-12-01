@@ -3,7 +3,7 @@
 //! Three subcommands:
 //!   - `proxy`    run the inspection proxy until Ctrl-C or a kill.
 //!   - `run`      run a command inside the cell, egress steered through the
-//!                proxy, with the credential injected (`run -- <command...>`).
+//!     proxy, with the credential injected (`run -- <command...>`).
 //!   - `validate` load the config and knowledge base, print a summary, exit 0.
 //!
 //! The protected credential is read from `KS_INJECT_KEY` at launch and is never

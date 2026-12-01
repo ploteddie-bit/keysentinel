@@ -67,3 +67,5 @@ jobs:
         run: cargo test --features mitm
       - name: Judge corpus (attack-detection bar)
         run: cargo run --example judge_eval
+      - name: Lint the engine (clippy, warnings are errors)
+        run: cargo clippy --all-targets -- -D warnings

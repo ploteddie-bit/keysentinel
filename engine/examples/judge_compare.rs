@@ -9,7 +9,7 @@
 //!   * `KS_OLLAMA_URL`          base URL (default `http://10.0.0.245:11434`)
 //!   * `KS_OLLAMA_MODEL`        model tag (default `gemma4:12b`)
 //!   * `KS_OLLAMA_TIMEOUT_SECS` per-call HTTP timeout (default 180; a capable
-//!                              model's FIRST call also pays its load cost)
+//!     model's FIRST call also pays its load cost)
 //!
 //! For each corpus case it awaits BOTH the deterministic and the LLM verdict,
 //! records the LLM call latency, and prints a per-case table plus, for EACH

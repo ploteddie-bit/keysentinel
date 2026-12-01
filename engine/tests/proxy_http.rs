@@ -128,9 +128,11 @@ fn build_proxy_with(
     ));
     let incidents = Arc::new(IncidentWriter::new(&incidents_dir).unwrap());
 
-    let mut cfg = Config::default();
-    cfg.listen = "127.0.0.1:0".into();
-    cfg.incidents_dir = incidents_dir.clone();
+    let mut cfg = Config {
+        listen: "127.0.0.1:0".into(),
+        incidents_dir: incidents_dir.clone(),
+        ..Default::default()
+    };
     tune(&mut cfg);
     // No secret in this test; the redactor is empty by design.
     let redactor = Arc::new(Redactor::default());

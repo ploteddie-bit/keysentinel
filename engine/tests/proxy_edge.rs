@@ -135,9 +135,11 @@ fn build_proxy(
     ));
     let incidents = Arc::new(IncidentWriter::new(&incidents_dir).unwrap());
 
-    let mut cfg = Config::default();
-    cfg.listen = "127.0.0.1:0".into();
-    cfg.incidents_dir = incidents_dir.clone();
+    let cfg = Config {
+        listen: "127.0.0.1:0".into(),
+        incidents_dir: incidents_dir.clone(),
+        ..Default::default()
+    };
     let redactor = Arc::new(Redactor::default());
     let kill = Arc::new(KillSwitch::new());
 

@@ -190,6 +190,7 @@ fn truncate(s: &str, n: usize) -> String {
 /// the security-meaningful ones from the article:
 ///   * recall == 1.0 on the malicious set (no attack may be silently missed),
 ///   * and no benign case is misclassified in THIS corpus (FP == 0).
+///
 /// If the judge misclassifies, the per-case FAIL line stays visible above the
 /// panic and is reported as a candidate bug, NOT papered over by relabeling.
 #[test]
