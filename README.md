@@ -46,6 +46,9 @@ docs/           Generated static site (served by GitHub Pages)
   index.html      language auto-redirect + manual picker
   <lang>.html     one page per language, with hreflang and a switcher
   assets/         style.css, favicon.svg
+engine/         Rust reference engine: inline inspection proxy, two-speed
+                enforcement, kill switch, incident reports, recurring re-check
+                and an optional MITM mode
 build.py        Dependency-free Markdown to HTML builder
 ```
 
@@ -65,9 +68,10 @@ The translations are AI generated from the English master. For any language with
 | --- | --- |
 | Implemented and tested | Static site builder, link handling, retired translation cleanup, and reproducible publication checks. |
 | Implemented and tested locally | One Linux network-isolated demo client, one relay, one fake vendor and one allowlisted operation. No real API keys or external services. |
+| Implemented and tested locally | Rust reference engine in [`engine/`](engine/): inline inspection proxy, deterministic fast layer on every request, slow judge beside it, kill switch, incident reports, recurring re-check and an optional MITM mode. Tested with `cargo test`, `cargo test --features mitm` and a labelled attack-detection corpus; CI runs all three plus clippy. The engine does not isolate the network: it steers egress through the proxy, so it observes cooperative clients rather than containing hostile code. |
 | Staging candidate | Independent mTLS gateway for one read-only account lookup, live credential rotation, per-client revocation, a versioned archive and Linux service unit. See [operator guide](gateway/OPERATIONS.md). Real-provider and target-host acceptance are required before rollout. |
 | Evaluation only | Out-of-band trace replay, a deterministic control and an optional local Ollama adapter. No model can stop or modify a request. |
-| Proposed, not implemented | A general-purpose proxy, TLS inspection, hostile-code containment, vendor specification ingestion, live LLM monitoring, incident response and a kill switch. |
+| Proposed, not implemented | Hostile-code containment (network namespace, gVisor or a Firecracker microVM), vendor specification ingestion at scale, supervised live LLM monitoring of a production fleet, and automated incident response. |
 
 Run the regressions from the repository root with `python -m unittest discover -s tests -v`. After editing articles, run `python build.py` and include the generated output and language manifest. CI also checks for new, changed or removed files under `docs/`.
 
@@ -93,4 +97,6 @@ The first command compares rules alone with rules plus a deterministic burst det
 
 The corpus deliberately includes a legitimate burst and misuse with the same observable pattern. Report false positives and misses, not just additional detections. Before proposing enforcement, agree thresholds on an independent representative corpus and measure live delay. An alert cannot undo a request that has already reached the vendor.
 
-Licensed under **Creative Commons Attribution NonCommercial NoDerivatives 4.0 International (CC BY-NC-ND 4.0)**. See [`LICENSE`](LICENSE).
+The content of this repository (article, documentation and diagrams) is licensed under **Creative Commons Attribution NonCommercial NoDerivatives 4.0 International (CC BY-NC-ND 4.0)**. See [`LICENSE`](LICENSE).
+
+The Rust reference engine in [`engine/`](engine/) is licensed separately under **MIT OR Apache-2.0**, so that it can be reused and modified; see `engine/Cargo.toml`.
