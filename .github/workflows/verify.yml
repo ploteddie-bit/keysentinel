@@ -5,6 +5,7 @@ permissions:
 jobs:
   site:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -s tests -v
@@ -47,3 +48,22 @@ jobs:
           name: keysentinel-staging-${{ github.sha }}
           path: dist/keysentinel-gateway-*
           if-no-files-found: error
+  engine:
+    name: Rust engine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the stable Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Test the engine
+        run: cargo test
+      - name: Test the engine with the MITM feature
+        run: cargo test --features mitm
+      - name: Judge corpus (attack-detection bar)
+        run: cargo run --example judge_eval
