@@ -57,10 +57,13 @@ jobs:
         working-directory: engine
     steps:
       - uses: actions/checkout@v4
-      - name: Install the stable Rust toolchain
+      - name: Install the Rust toolchains (stable and the declared MSRV)
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustup toolchain install 1.95 --profile minimal
+      - name: Check the declared minimum supported Rust version
+        run: cargo +1.95 check --all-targets
       - name: Test the engine
         run: cargo test
       - name: Test the engine with the MITM feature
