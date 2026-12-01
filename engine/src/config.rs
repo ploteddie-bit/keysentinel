@@ -46,6 +46,21 @@ pub enum JudgeKind {
     Ollama,
 }
 
+/// What the slow layer does when it cannot reach its reasoning backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OnUnavailable {
+    /// Fail closed (default): the request that could not be judged is treated
+    /// as hostile and the session is terminated. An unjudged request is not a
+    /// request that passed.
+    #[default]
+    Malicious,
+    /// Degrade: the request is reported as suspicious without terminating the
+    /// session. Availability over strictness; the outage stays visible in the
+    /// logs and in the incident report.
+    Suspicious,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct JudgeConfig {
@@ -59,6 +74,9 @@ pub struct JudgeConfig {
     /// first call also pays the model-load cost (tens of seconds), so this
     /// defaults generously; a per-request hold bound is `judge_timeout_ms`.
     pub request_timeout_secs: u64,
+    /// What to do when the judge backend cannot be reached. Fail closed by
+    /// default: a judge outage must not disarm the slow layer.
+    pub on_unavailable: OnUnavailable,
 }
 
 impl Default for JudgeConfig {
@@ -69,6 +87,7 @@ impl Default for JudgeConfig {
             model: "llama3.1".to_string(),
             escalate_on: crate::model::Decision::Malicious,
             request_timeout_secs: 120,
+            on_unavailable: OnUnavailable::default(),
         }
     }
 }
@@ -186,6 +205,17 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fail closed is the default: a judge outage must not disarm the slow
+    /// layer silently.
+    #[test]
+    fn on_unavailable_defaults_to_fail_closed() {
+        let cfg: Config = toml::from_str("listen = \"127.0.0.1:0\"\n").unwrap();
+        assert_eq!(cfg.judge.on_unavailable, OnUnavailable::Malicious);
+        let cfg: Config =
+            toml::from_str("[judge]\non_unavailable = \"suspicious\"\n").unwrap();
+        assert_eq!(cfg.judge.on_unavailable, OnUnavailable::Suspicious);
+    }
 
     #[test]
     fn on_drift_defaults_to_warn_and_parses_kill() {

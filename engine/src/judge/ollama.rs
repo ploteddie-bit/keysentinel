@@ -3,10 +3,12 @@
 //! The model receives the vendor's documented contract and the observed
 //! transaction, and must answer with a structured verdict. The call is made off
 //! the hot path; a configured timeout bounds it. If the endpoint is
-//! unreachable the judge fails *open* (returns Clean) so a judge outage never
-//! breaks the protected workload, and logs a warning. This is a deliberate
-//! availability-over-strictness choice for the MVP.
+//! unreachable the judge fails *closed*: an unjudged request is not a request
+//! that passed, so the session is treated as hostile and terminated, and the
+//! outage is logged at ERROR. `[judge].on_unavailable = "suspicious"` relaxes
+//! this to a degradation without session termination.
 
+use crate::config::OnUnavailable;
 use crate::model::{Decision, JudgeVerdict, TransactionRecord};
 use crate::spec::SpecStore;
 use serde::Deserialize;
@@ -20,6 +22,8 @@ pub struct OllamaJudge {
     /// this redactor first: the request path is part of the prompt, and a
     /// credential must never reach the judge endpoint in clear text.
     redactor: crate::redact::Redactor,
+    /// What to do when the backend cannot be reached. Fail closed by default.
+    on_unavailable: OnUnavailable,
 }
 
 #[derive(Deserialize)]
@@ -55,7 +59,15 @@ impl OllamaJudge {
             model: model.to_string(),
             client,
             redactor: crate::redact::Redactor::default(),
+            on_unavailable: OnUnavailable::default(),
         }
+    }
+
+    /// Choose what happens when the judge backend is unreachable. Fail closed
+    /// by default; `Suspicious` degrades instead of terminating the session.
+    pub fn with_unavailable_policy(mut self, on_unavailable: OnUnavailable) -> Self {
+        self.on_unavailable = on_unavailable;
+        self
     }
 
     /// Attach the process-wide secret redactor. Anything the judge is told is
@@ -129,11 +141,22 @@ impl OllamaJudge {
         match self.call(&endpoint, &body).await {
             Ok(v) => v,
             Err(e) => {
-                tracing::warn!(error = %e, "LLM judge unavailable; failing open (Clean)");
+                // Fail closed: a request that could not be judged is not a
+                // request that passed. The rationale says why, so the incident
+                // report tells a judge outage apart from an attack.
+                let decision = match self.on_unavailable {
+                    OnUnavailable::Malicious => Decision::Malicious,
+                    OnUnavailable::Suspicious => Decision::Suspicious,
+                };
+                tracing::error!(
+                    error = %e,
+                    decision = ?decision,
+                    "LLM judge unavailable; failing closed"
+                );
                 JudgeVerdict {
-                    decision: Decision::Clean,
+                    decision,
                     confidence: 0.0,
-                    rationale: format!("LLM judge unavailable, failed open: {e}"),
+                    rationale: format!("LLM judge unavailable, failing closed: {e}"),
                     triggered_by: rec.trigger.clone(),
                 }
             }
@@ -216,6 +239,44 @@ impl OllamaJudge {
                 prompt.contains("[redacted:sha256:"),
                 "the secret should have been replaced by its fingerprint: {prompt}"
             );
+        }
+
+        /// Fail closed: a judge that cannot be reached must never report a
+        /// clean verdict. An unjudged request is not a request that passed.
+        #[tokio::test]
+        async fn an_unreachable_judge_fails_closed() {
+            // Port 1 is closed: the call fails immediately, without leaving
+            // the loopback interface.
+            let judge = OllamaJudge::new("http://127.0.0.1:1", "m", 1);
+            let verdict = judge
+                .evaluate(&record("/v1/models"), &SpecStore::default())
+                .await;
+            assert_ne!(
+                verdict.decision,
+                Decision::Clean,
+                "an unreachable judge must not report a clean verdict"
+            );
+            assert_eq!(
+                verdict.decision,
+                Decision::Malicious,
+                "fail closed means the session is treated as hostile"
+            );
+            assert!(
+                verdict.rationale.contains("failing closed"),
+                "the rationale must say the judge was unavailable: {}",
+                verdict.rationale
+            );
+        }
+
+        /// The operator can relax the fail-closed policy to a degradation.
+        #[tokio::test]
+        async fn an_unreachable_judge_can_degrade_to_suspicious() {
+            let judge = OllamaJudge::new("http://127.0.0.1:1", "m", 1)
+                .with_unavailable_policy(OnUnavailable::Suspicious);
+            let verdict = judge
+                .evaluate(&record("/v1/models"), &SpecStore::default())
+                .await;
+            assert_eq!(verdict.decision, Decision::Suspicious);
         }
 
         /// Without a redactor the path is passed through unchanged: the

@@ -59,6 +59,17 @@ impl Judge {
         }
     }
 
+    /// Choose what the slow layer does when its backend cannot be reached.
+    /// Fail closed by default; `Suspicious` degrades instead of terminating
+    /// the session.
+    pub fn with_unavailable_policy(self, on_unavailable: crate::config::OnUnavailable) -> Self {
+        match self {
+            #[cfg(feature = "llm")]
+            Judge::Ollama(j) => Judge::Ollama(j.with_unavailable_policy(on_unavailable)),
+            other => other,
+        }
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             Judge::Noop => "none",

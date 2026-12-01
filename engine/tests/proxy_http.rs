@@ -11,7 +11,7 @@
 //! All ports are assigned by the OS (`:0`) and read back; nothing sleeps to
 //! synchronize, channels and `await`s carry the ordering.
 
-use keysentinel::config::Config;
+use keysentinel::config::{Config, JudgeKind};
 use keysentinel::incident::IncidentWriter;
 use keysentinel::killswitch::KillSwitch;
 use keysentinel::proxy::Proxy;
@@ -77,6 +77,15 @@ fn build_proxy(
     allowed_ports: &[u16],
     bounded: Option<usize>,
 ) -> (Arc<Proxy>, Arc<KillSwitch>, tokio::sync::mpsc::Receiver<keysentinel::model::TransactionRecord>, PathBuf) {
+    build_proxy_with(allowed_ports, bounded, |_| {})
+}
+
+/// Same, with a hook to tune the configuration before the proxy is built.
+fn build_proxy_with(
+    allowed_ports: &[u16],
+    bounded: Option<usize>,
+    tune: impl FnOnce(&mut Config),
+) -> (Arc<Proxy>, Arc<KillSwitch>, tokio::sync::mpsc::Receiver<keysentinel::model::TransactionRecord>, PathBuf) {
     let ports = if allowed_ports.is_empty() {
         None
     } else {
@@ -115,6 +124,7 @@ fn build_proxy(
     let mut cfg = Config::default();
     cfg.listen = "127.0.0.1:0".into();
     cfg.incidents_dir = incidents_dir.clone();
+    tune(&mut cfg);
     // No secret in this test; the redactor is empty by design.
     let redactor = Arc::new(Redactor::default());
     let kill = Arc::new(KillSwitch::new());
@@ -340,6 +350,60 @@ async fn expect_100_continue_is_answered() {
 
     let received = backend_rx.await.unwrap();
     assert!(received > 0, "the request must reach the backend");
+
+    serve.abort();
+}
+
+/// Fail closed: when the slow layer cannot judge, the request is refused and
+/// the session is terminated. An unjudged request is not a request that passed.
+#[tokio::test]
+async fn an_unavailable_judge_refuses_the_request_and_kills_the_session() {
+    let (backend_addr, backend_rx) = spawn_backend("must-not-be-sent").await;
+    let (proxy, kill, judge_rx, _dir) = build_proxy_with(
+        &[backend_addr.port()],
+        None,
+        |cfg| {
+            // Port 1 is closed: the judge backend is unreachable.
+            cfg.judge.kind = JudgeKind::Ollama;
+            cfg.judge.url = "http://127.0.0.1:1".into();
+            cfg.judge.request_timeout_secs = 1;
+        },
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = listener.local_addr().unwrap();
+    let serve = tokio::spawn(proxy.clone().serve(listener, judge_rx));
+
+    // GET /unknown is on an allowed host but outside the documented contract:
+    // the fast layer is ambiguous, so the slow layer must rule on it.
+    let req = format!(
+        "GET http://127.0.0.1:{}/unknown HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+        backend_addr.port(),
+        backend_addr.port()
+    );
+    let (status, _resp) = proxy_request(proxy_addr, &req).await;
+    assert!(
+        status.contains("403"),
+        "a request that could not be judged must be refused, got: {status}"
+    );
+
+    // The slow layer must also have escalated: the session is killed.
+    let fired = tokio::time::timeout(std::time::Duration::from_secs(10), kill.wait()).await;
+    assert!(
+        fired.is_ok(),
+        "an unavailable judge must terminate the session (fail closed)"
+    );
+
+    // The proxy stops accepting new connections once the kill switch has
+    // fired (the session is gone): the point is that nothing was forwarded
+    // and that the termination happened at all.
+
+    let forwarded = tokio::time::timeout(std::time::Duration::from_millis(200), backend_rx).await;
+    match forwarded {
+        Err(_) => {}
+        Ok(Ok(n)) => assert_eq!(n, 0, "nothing must reach the backend"),
+        Ok(Err(_)) => {}
+    }
 
     serve.abort();
 }

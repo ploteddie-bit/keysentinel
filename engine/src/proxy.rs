@@ -87,7 +87,11 @@ impl Proxy {
         incidents: Arc<IncidentWriter>,
     ) -> (Arc<Proxy>, mpsc::Receiver<TransactionRecord>) {
         let (judge_tx, judge_rx) = mpsc::channel(1024);
-        let judge = Arc::new(Judge::from_config(&cfg.judge).with_redactor(&redactor));
+        let judge = Arc::new(
+            Judge::from_config(&cfg.judge)
+                .with_redactor(&redactor)
+                .with_unavailable_policy(cfg.judge.on_unavailable),
+        );
         let session_id = now_unix_ms() as u64;
         let proxy = Arc::new(Proxy {
             cfg,
@@ -272,7 +276,13 @@ impl Proxy {
                             FastVerdict::Allow
                         }
                     }
-                    Err(_) => verdict.clone(), // timed out: keep ambiguous handling
+                    Err(_) => {
+                        // Fail closed: a request that could not be judged is
+                        // not a request that passed.
+                        FastVerdict::Deny {
+                            reason: "slow layer unavailable (timeout); failing closed".into(),
+                        }
+                    }
                 }
             }
             other => other.clone(),
@@ -702,7 +712,25 @@ async fn judge_worker(
     escalate_on: Decision,
 ) {
     while let Some(rec) = rx.recv().await {
-        let verdict = judge.evaluate(&rec, &specs).await;
+        // The evaluation runs in its own task, so a panic inside the judge is
+        // observable here instead of silently disarming the slow layer.
+        let verdict = {
+            let judge_task = judge.clone();
+            let specs_task = specs.clone();
+            let rec_task = rec.clone();
+            match tokio::spawn(async move { judge_task.evaluate(&rec_task, &specs_task).await }).await {
+                Ok(v) => v,
+                Err(e) => {
+                    tracing::error!(error = %e, "slow layer panicked; failing closed");
+                    crate::model::JudgeVerdict {
+                        decision: Decision::Malicious,
+                        confidence: 0.0,
+                        rationale: format!("slow layer panicked, failing closed: {e}"),
+                        triggered_by: rec.trigger.clone(),
+                    }
+                }
+            }
+        };
         let escalate = verdict.decision.rank() >= escalate_on.rank() && verdict.decision != Decision::Clean;
         if escalate {
             let fired = kill.fire();
