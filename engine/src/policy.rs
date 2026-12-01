@@ -9,6 +9,22 @@ use crate::incident::strip_query;
 use crate::model::{FastVerdict, Transaction};
 use crate::spec::SpecStore;
 
+/// The documented request-size bound that applies to this request, if the
+/// knowledge base documents one. The most specific documented limit wins
+/// (endpoint over vendor).
+pub fn request_bound(
+    method: &str,
+    host: &str,
+    path: &str,
+    specs: &SpecStore,
+) -> Option<usize> {
+    let vendor = specs.vendor_for_host(host)?;
+    vendor
+        .match_endpoint(method, path)
+        .and_then(|e| e.max_request_bytes)
+        .or(vendor.max_request_bytes)
+}
+
 /// Evaluate a request *before* it is forwarded. `request_len` on the
 /// transaction is the declared body size (Content-Length), 0 if unknown.
 pub fn evaluate_request(tx: &Transaction, specs: &SpecStore, _cfg: &Config) -> FastVerdict {
@@ -38,10 +54,10 @@ pub fn evaluate_request(tx: &Transaction, specs: &SpecStore, _cfg: &Config) -> F
 
     let endpoint = vendor.match_endpoint(&tx.method, &tx.path);
 
-    // Payload bound: the most specific documented limit wins.
-    let max_request = endpoint
-        .and_then(|e| e.max_request_bytes)
-        .or(vendor.max_request_bytes);
+    // Payload bound: the most specific documented limit wins (endpoint over
+    // vendor). Same rule as `request_bound`, which the hot path also applies
+    // once the body has actually been read.
+    let max_request = request_bound(&tx.method, &tx.host, &tx.path, specs);
     if let Some(limit) = max_request {
         if tx.request_len > limit {
             return FastVerdict::Deny {

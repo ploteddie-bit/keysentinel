@@ -32,6 +32,7 @@ use crate::policy;
 use crate::proxy::{
     self, build_request_head, build_response_head, header_value, read_body, read_head,
     request_framing, response_framing, Framed, MAX_BODY_BYTES, MAX_HEAD_BYTES,
+    UPSTREAM_READ_TIMEOUT,
 };
 use crate::util::now_unix_ms;
 use anyhow::{Context, Result};
@@ -102,7 +103,7 @@ fn state(proxy: &proxy::Proxy) -> Result<Arc<MitmState>> {
     // Persist the CA under `<incidents_dir>/../ca` so it lives beside the run
     // but outside the per-incident files. Fall back to the incidents dir.
     let dir = ca_dir(&proxy.cfg.incidents_dir);
-    std::fs::create_dir_all(&dir).with_context(|| format!("creating CA dir {}", dir.display()))?;
+    ensure_ca_dir(&dir)?;
 
     let (ca_cert, ca_key) = load_or_generate_ca(&dir)?;
     let client = build_client_config()?;
@@ -116,6 +117,19 @@ fn state(proxy: &proxy::Proxy) -> Result<Arc<MitmState>> {
     // If another task won the race, use theirs; ours is dropped harmlessly.
     let _ = STATE.set(built.clone());
     Ok(STATE.get().cloned().unwrap_or(built))
+}
+
+/// Create the CA directory with owner-only permissions: it holds the CA
+/// private key, which must never be readable by another user.
+fn ensure_ca_dir(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("creating CA dir {}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("hardening CA dir {}", dir.display()))?;
+    }
+    Ok(())
 }
 
 fn ca_dir(incidents_dir: &Path) -> PathBuf {
@@ -366,7 +380,9 @@ where
             write_simple(cell, "403 Forbidden", b"keysentinel: request blocked\n").await?;
             let id = proxy.incidents.next_id();
             let report = IncidentReport::new_redacted(id, &tx, Action::Blocked, reason.clone(), None, &proxy.redactor);
-            let _ = proxy.incidents.write(&report);
+            if let Err(e) = proxy.incidents.write(&report) {
+                tracing::error!(error = %e, "blocked decrypted request incident report could not be written");
+            }
             tracing::warn!(
                 host = %host,
                 path = %proxy.redactor.redact(crate::incident::strip_query(&path)),
@@ -381,6 +397,17 @@ where
         tracing::warn!(host = %host, reason = %reason, "would block decrypted request (observe mode); forwarding");
     }
 
+    // A client that sent `Expect: 100-continue` waits for the interim reply
+    // before sending its body: we must produce it ourselves, or the client and
+    // the proxy deadlock until the client timeout.
+    if header_value(req.headers, "expect")
+        .map(|v| v.eq_ignore_ascii_case("100-continue"))
+        .unwrap_or(false)
+    {
+        cell.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await?;
+        cell.flush().await?;
+    }
+
     // Hold the request body, then forward upstream over the validated TLS.
     let body = {
         let mut framed = Framed::new(leftover, cell);
@@ -388,15 +415,55 @@ where
             .await
             .context("reading decrypted request body")?
     };
+
+    // The measured size is the bytes actually read: a chunked body carries no
+    // Content-Length, so the documented bound must be applied here too.
+    tx.request_len = body.len();
+    if let Some(limit) = policy::request_bound(&method, host, &path, &proxy.specs) {
+        if body.len() > limit {
+            let reason = format!(
+                "request body {} bytes exceeds documented bound {} for {}",
+                body.len(),
+                limit,
+                host
+            );
+            write_simple(
+                cell,
+                "403 Forbidden",
+                b"keysentinel: request body exceeds documented bound\n",
+            )
+            .await?;
+            let id = proxy.incidents.next_id();
+            let report = IncidentReport::new_redacted(
+                id,
+                &tx,
+                Action::Blocked,
+                reason.clone(),
+                None,
+                &proxy.redactor,
+            );
+            if let Err(e) = proxy.incidents.write(&report) {
+                tracing::error!(error = %e, "oversized request incident report could not be written");
+            }
+            tracing::warn!(host = %host, reason = %reason, "blocked decrypted request over documented bound");
+            return Ok(false);
+        }
+    }
+
     let out_head = build_request_head(&method, &path, host, port, req.headers, body.len());
     upstream.write_all(&out_head).await?;
     upstream.write_all(&body).await?;
     upstream.flush().await?;
 
     // --- response from upstream ---
-    let (resp_head, resp_leftover) = read_head(upstream, MAX_HEAD_BYTES)
-        .await?
-        .context("upstream closed before responding")?;
+    let (resp_head, resp_leftover) = tokio::time::timeout(
+        UPSTREAM_READ_TIMEOUT,
+        read_head(upstream, MAX_HEAD_BYTES),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("upstream response head timed out after {:?}", UPSTREAM_READ_TIMEOUT))?
+    .context("reading the decrypted upstream response head")?
+    .ok_or_else(|| anyhow::anyhow!("upstream closed before responding"))?;
     let mut rheaders = [httparse::EMPTY_HEADER; 64];
     let mut resp = httparse::Response::new(&mut rheaders);
     if resp.parse(&resp_head).context("parsing decrypted response head")?.is_partial() {
@@ -409,9 +476,13 @@ where
 
     let resp_body = {
         let mut framed = Framed::new(resp_leftover, upstream);
-        read_body(&mut framed, resp_framing, MAX_BODY_BYTES)
-            .await
-            .context("reading decrypted response body")?
+        tokio::time::timeout(
+            UPSTREAM_READ_TIMEOUT,
+            read_body(&mut framed, resp_framing, MAX_BODY_BYTES),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("upstream response body timed out after {:?}", UPSTREAM_READ_TIMEOUT))?
+        .context("reading decrypted response body")?
     };
 
     // Relay the response back into the cell's TLS stream.
@@ -579,6 +650,18 @@ mod tests {
             client: Arc::new(build_client_config().unwrap()),
         };
         assert!(state.leaf_for_host("api.openai.com").is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The CA directory holds the CA private key: it must be owner-only.
+    #[cfg(unix)]
+    #[test]
+    fn ca_dir_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ks-ca-dir-{}", now_unix_ms()));
+        ensure_ca_dir(&dir).unwrap();
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "the CA dir must be owner-only, got {mode:o}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

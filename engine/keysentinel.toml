@@ -59,4 +59,4 @@ recheck_interval_secs = 300
 # Environment variable name under which the injected credential is exposed to
 # the cell. The value comes from KS_INJECT_KEY at launch, never from this file.
 # Example for OpenAI:
-# env = "OPENAI_API_KEY"
+env = "OPENAI_API_KEY"

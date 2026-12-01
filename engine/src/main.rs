@@ -58,6 +58,29 @@ enum Command {
     Validate,
 }
 
+/// Resolve the credential injection from the config and the environment.
+/// A credential present in the environment with no variable name to expose it
+/// under is a configuration error: the cell would run without it, silently.
+fn resolve_inject(
+    key_env: Option<String>,
+    value: Option<String>,
+) -> Result<Option<(String, String)>> {
+    match (key_env, value) {
+        (Some(name), Some(value)) => Ok(Some((name, value))),
+        (Some(_), None) => {
+            tracing::warn!(
+                "config sets key.env but {INJECT_KEY_ENV} is not set; running the cell with no credential"
+            );
+            Ok(None)
+        }
+        (None, Some(_)) => anyhow::bail!(
+            "{INJECT_KEY_ENV} is set but the config names no [key].env to expose it under; \
+             add `env = \"<NAME>\"` under [key] in the config, or unset {INJECT_KEY_ENV}"
+        ),
+        (None, None) => Ok(None),
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
 
@@ -135,12 +158,9 @@ async fn build_and_serve(
     // The injected credential, if any: read at launch, redacted everywhere it
     // could be logged, never printed.
     let inject_value = std::env::var(INJECT_KEY_ENV).ok();
-    if cfg.key.env.is_some() && inject_value.is_none() {
-        tracing::warn!(
-            "config sets key.env but {INJECT_KEY_ENV} is not in the environment; \
-             no credential will be injected into the cell"
-        );
-    }
+    // A credential waiting with nowhere to go is a configuration error: the
+    // cell would run without it, silently.
+    resolve_inject(cfg.key.env.clone(), inject_value.clone())?;
     let redactor = Arc::new(match &inject_value {
         Some(v) => Redactor::new([v.clone()]),
         None => Redactor::default(),
@@ -188,22 +208,7 @@ async fn proxy(cfg: Config, specs: Arc<SpecStore>) -> Result<ExitCode> {
 
 async fn run_cell(cfg: Config, specs: Arc<SpecStore>, command: Vec<String>) -> Result<ExitCode> {
     // Compute the credential injection from the config + environment.
-    let inject = match (cfg.key.env.clone(), std::env::var(INJECT_KEY_ENV).ok()) {
-        (Some(name), Some(value)) => Some((name, value)),
-        (Some(_), None) => {
-            tracing::warn!(
-                "config sets key.env but {INJECT_KEY_ENV} is not set; running the cell with no credential"
-            );
-            None
-        }
-        (None, Some(_)) => {
-            tracing::warn!(
-                "{INJECT_KEY_ENV} is set but config has no key.env; not injecting an unnamed credential"
-            );
-            None
-        }
-        (None, None) => None,
-    };
+    let inject = resolve_inject(cfg.key.env.clone(), std::env::var(INJECT_KEY_ENV).ok())?;
 
     let (kill, local, serve) = build_and_serve(cfg, specs).await?;
     tracing::info!(proxy = %local, "cell egress will be proxied through this address");
@@ -217,4 +222,36 @@ async fn run_cell(cfg: Config, specs: Arc<SpecStore>, command: Vec<String>) -> R
     // Map the cell's exit code onto the process exit code (clamped to u8).
     let clamped = code.clamp(0, 255) as u8;
     Ok(ExitCode::from(clamped))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inject_is_resolved_from_config_and_environment() {
+        let got = resolve_inject(Some("K".into()), Some("v".into())).unwrap();
+        assert_eq!(got, Some(("K".into(), "v".into())));
+    }
+
+    #[test]
+    fn no_credential_anywhere_is_not_an_error() {
+        assert_eq!(resolve_inject(None, None).unwrap(), None);
+    }
+
+    #[test]
+    fn config_without_a_value_is_not_an_error() {
+        assert_eq!(resolve_inject(Some("K".into()), None).unwrap(), None);
+    }
+
+    /// The silent case this guards: a credential in the environment, no name
+    /// to expose it under. The cell must not start without it.
+    #[test]
+    fn a_credential_with_nowhere_to_go_is_an_error() {
+        let err = resolve_inject(None, Some("v".into())).unwrap_err();
+        assert!(
+            err.to_string().contains("KS_INJECT_KEY"),
+            "unexpected error: {err}"
+        );
+    }
 }

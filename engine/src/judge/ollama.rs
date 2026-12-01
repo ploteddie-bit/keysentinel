@@ -16,6 +16,10 @@ pub struct OllamaJudge {
     url: String,
     model: String,
     client: reqwest::Client,
+    /// Secrets known to this process. Everything the judge is told goes through
+    /// this redactor first: the request path is part of the prompt, and a
+    /// credential must never reach the judge endpoint in clear text.
+    redactor: crate::redact::Redactor,
 }
 
 #[derive(Deserialize)]
@@ -50,7 +54,15 @@ impl OllamaJudge {
             url: url.trim_end_matches('/').to_string(),
             model: model.to_string(),
             client,
+            redactor: crate::redact::Redactor::default(),
         }
+    }
+
+    /// Attach the process-wide secret redactor. Anything the judge is told is
+    /// filtered through it before it leaves the process.
+    pub fn with_redactor(mut self, redactor: crate::redact::Redactor) -> Self {
+        self.redactor = redactor;
+        self
     }
 
     fn system_prompt() -> &'static str {
@@ -64,7 +76,7 @@ impl OllamaJudge {
          suspicious or malicious."
     }
 
-    fn user_prompt(rec: &TransactionRecord, specs: &SpecStore) -> String {
+    fn user_prompt(&self, rec: &TransactionRecord, specs: &SpecStore) -> String {
         let tx = &rec.tx;
         let contract = match specs.vendor_for_host(&tx.host) {
             Some(v) => serde_json::to_string(&serde_json::json!({
@@ -81,7 +93,7 @@ impl OllamaJudge {
                 "method": tx.method,
                 "host": tx.host,
                 "port": tx.port,
-                "path": crate::incident::strip_query(&tx.path),
+                "path": self.redactor.redact(crate::incident::strip_query(&tx.path)),
                 "request_bytes": tx.request_len,
                 "response_status": tx.response_status,
                 "response_bytes": tx.response_len,
@@ -109,7 +121,7 @@ impl OllamaJudge {
             "options": { "temperature": 0 },
             "messages": [
                 { "role": "system", "content": Self::system_prompt() },
-                { "role": "user", "content": Self::user_prompt(rec, specs) },
+                { "role": "user", "content": self.user_prompt(rec, specs) },
             ],
         });
 
@@ -155,3 +167,67 @@ impl OllamaJudge {
         })
     }
 }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::model::{Protocol, Transaction};
+
+        fn record(path: &str) -> TransactionRecord {
+            TransactionRecord {
+                tx: Transaction {
+                    session_id: 1,
+                    seq: 0,
+                    protocol: Protocol::Http,
+                    method: "GET".into(),
+                    host: "api.example.com".into(),
+                    port: 443,
+                    path: path.into(),
+                    authorization_present: false,
+                    request_len: 10,
+                    response_status: Some(200),
+                    response_len: 100,
+                    started_unix_ms: 0,
+                },
+                trigger: "test".into(),
+                host_allowed: true,
+                endpoint_in_contract: true,
+                distinct_hosts: 1,
+                session_request_bytes: 10,
+                off_contract_count: 0,
+            }
+        }
+
+        /// The injected credential must never reach the judge endpoint in clear
+        /// text, not even inside the request path.
+        #[test]
+        fn judge_prompt_never_carries_a_known_secret() {
+            let judge = OllamaJudge::new("http://127.0.0.1:1", "m", 1)
+                .with_redactor(crate::redact::Redactor::new(["sk-SECRET-VALUE-123"]));
+            let prompt = judge.user_prompt(
+                &record("/v1/files/sk-SECRET-VALUE-123/content"),
+                &SpecStore::default(),
+            );
+            assert!(
+                !prompt.contains("sk-SECRET-VALUE-123"),
+                "the secret reached the judge prompt: {prompt}"
+            );
+            assert!(
+                prompt.contains("[redacted:sha256:"),
+                "the secret should have been replaced by its fingerprint: {prompt}"
+            );
+        }
+
+        /// Without a redactor the path is passed through unchanged: the
+        /// deterministic judge never leaves the process, and the operator
+        /// attaches the redactor when an LLM judge is configured.
+        #[test]
+        fn judge_prompt_without_a_redactor_keeps_the_path() {
+            let judge = OllamaJudge::new("http://127.0.0.1:1", "m", 1);
+            let prompt = judge.user_prompt(
+                &record("/v1/files/abc/content"),
+                &SpecStore::default(),
+            );
+            assert!(prompt.contains("/v1/files/abc/content"));
+        }
+    }

@@ -10,6 +10,7 @@
 //! It does no network and no LLM work; it is a cheap recurring integrity check
 //! that exits promptly when the kill switch fires.
 
+use crate::config::OnDrift;
 use crate::killswitch::KillSwitch;
 use crate::spec::SpecStore;
 use crate::util::hex;
@@ -20,7 +21,13 @@ use std::time::Duration;
 
 /// Run the recurring re-check until the kill switch fires. An interval of 0
 /// disables the task (it returns immediately).
-pub async fn run(interval_secs: u64, specs: Arc<SpecStore>, specs_dir: PathBuf, kill: Arc<KillSwitch>) {
+pub async fn run(
+    interval_secs: u64,
+    specs: Arc<SpecStore>,
+    specs_dir: PathBuf,
+    kill: Arc<KillSwitch>,
+    on_drift: OnDrift,
+) {
     if interval_secs == 0 {
         tracing::debug!("recheck disabled (interval = 0)");
         return;
@@ -48,12 +55,21 @@ pub async fn run(interval_secs: u64, specs: Arc<SpecStore>, specs_dir: PathBuf, 
 
         let current = hash_specs_dir(&specs_dir);
         if current != baseline {
-            tracing::warn!(
+            // Drift in the ground truth is an ERROR, not a warning: the proxy
+            // still enforces the contract loaded at session start, so a host
+            // removed from the specs on disk stays allowed until a restart.
+            tracing::error!(
                 baseline = %short(&baseline),
                 current = %short(&current),
                 "spec drift detected: the vendor knowledge base changed on disk since session start \
-                 (possible local rug pull); restart KeySentinel to load the new contract"
+                 (possible local rug pull); the proxy still enforces the OLD contract"
             );
+            if on_drift == OnDrift::Kill {
+                tracing::error!(
+                    "on_drift = kill: firing the kill switch (fail closed on ground-truth drift)"
+                );
+                kill.clone().fire();
+            }
         }
     }
 }
@@ -128,7 +144,34 @@ mod tests {
         let specs = Arc::new(SpecStore::default());
         let kill = Arc::new(KillSwitch::new());
         // Must not hang: interval 0 is an immediate return.
-        run(0, specs, PathBuf::from("/nonexistent"), kill).await;
+        run(0, specs, PathBuf::from("/nonexistent"), kill, OnDrift::Warn).await;
+    }
+
+    /// Drift in the ground truth must have an effect: with `on_drift = kill`
+    /// the switch fires, so the session cannot keep running on a knowledge
+    /// base that was tampered with.
+    #[tokio::test]
+    async fn drift_fires_the_kill_switch_when_configured() {
+        let dir = std::env::temp_dir().join(format!("ks-recheck-drift-{}", now_unix_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.json"), b"{\"vendor\":\"a\"}").unwrap();
+        let specs = Arc::new(SpecStore::default());
+        let kill = Arc::new(KillSwitch::new());
+        let kill2 = kill.clone();
+        let watched = dir.clone();
+        let handle = tokio::spawn(async move {
+            run(1, specs, watched, kill2, OnDrift::Kill).await;
+        });
+        // Let the baseline be captured, then tamper with the knowledge base.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        std::fs::write(dir.join("a.json"), b"{\"vendor\":\"tampered\"}").unwrap();
+        let fired = tokio::time::timeout(std::time::Duration::from_secs(10), kill.wait()).await;
+        assert!(
+            fired.is_ok(),
+            "the kill switch must fire when the knowledge base drifts"
+        );
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -137,6 +180,6 @@ mod tests {
         let kill = Arc::new(KillSwitch::new());
         kill.fire();
         // Already killed: the select must take the kill branch and return.
-        run(3600, specs, std::env::temp_dir(), kill).await;
+        run(3600, specs, std::env::temp_dir(), kill, OnDrift::Warn).await;
     }
 }

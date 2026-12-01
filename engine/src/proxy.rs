@@ -42,6 +42,12 @@ pub(crate) const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// Upstream connect timeout.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Deadline for reading the upstream response head and body. Without it an
+/// upstream that accepts the connection and then goes silent pins the
+/// connection task and its semaphore permit forever, and enough of them stop
+/// the proxy from accepting anything (finding F, upstream side).
+pub(crate) const UPSTREAM_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Per-request deadline for reading a request head and body from the client
 /// (finding F: slow-loris defense). A client that dribbles bytes or stalls
 /// mid-message past this is dropped rather than pinning a task forever.
@@ -81,7 +87,7 @@ impl Proxy {
         incidents: Arc<IncidentWriter>,
     ) -> (Arc<Proxy>, mpsc::Receiver<TransactionRecord>) {
         let (judge_tx, judge_rx) = mpsc::channel(1024);
-        let judge = Arc::new(Judge::from_config(&cfg.judge));
+        let judge = Arc::new(Judge::from_config(&cfg.judge).with_redactor(&redactor));
         let session_id = now_unix_ms() as u64;
         let proxy = Arc::new(Proxy {
             cfg,
@@ -128,8 +134,9 @@ impl Proxy {
             let kill = self.kill.clone();
             let interval = self.cfg.sampling.recheck_interval_secs;
             let specs_dir = self.cfg.specs_dir.clone();
+            let on_drift = self.cfg.sampling.on_drift;
             tokio::spawn(async move {
-                crate::recheck::run(interval, specs, specs_dir, kill).await;
+                crate::recheck::run(interval, specs, specs_dir, kill, on_drift).await;
             });
         }
 
@@ -277,7 +284,9 @@ impl Proxy {
                 write_simple_response(&mut client, "403 Forbidden", b"keysentinel: request blocked\n").await?;
                 let id = self.incidents.next_id();
                 let report = IncidentReport::new_redacted(id, &tx, Action::Blocked, reason.clone(), deep_verdict.clone(), &self.redactor);
-                let _ = self.incidents.write(&report);
+                if let Err(e) = self.incidents.write(&report) {
+                    tracing::error!(error = %e, "blocked request incident report could not be written");
+                }
                 tracing::warn!(host = %host, path = %self.redactor.redact(strip_query(&path)), reason = %self.redactor.redact(reason), "blocked request");
                 // High-severity fast-deny: reliably enqueue so the slow layer
                 // always sees it and can escalate the whole session to a kill.
@@ -286,11 +295,14 @@ impl Proxy {
                 return Ok(());
             }
             // observe mode: fall through and forward, but record the would-block.
-            tracing::warn!(host = %host, reason = %reason, "would block (observe mode); forwarding");
+            tracing::warn!(host = %host, reason = %self.redactor.redact(reason), "would block (observe mode); forwarding");
         }
 
         // Forward to upstream.
-        match self.forward_http(&mut client, method, &host, port, &path, req_headers, leftover).await {
+        match self
+            .forward_http(&mut client, &mut tx, req_headers, leftover)
+            .await
+        {
             Ok((status, resp_len)) => {
                 tx.response_status = Some(status);
                 tx.response_len = resp_len;
@@ -330,13 +342,22 @@ impl Proxy {
     async fn forward_http(
         &self,
         client: &mut TcpStream,
-        method: &str,
-        host: &str,
-        port: u16,
-        path: &str,
+        tx: &mut Transaction,
         req_headers: &[httparse::Header<'_>],
         leftover: Vec<u8>,
     ) -> Result<(u16, usize)> {
+        // A client that sent `Expect: 100-continue` waits for the interim reply
+        // before sending its body. We hold-inspect-release, so we must produce
+        // it ourselves or the client and the proxy deadlock until the client
+        // timeout.
+        if header_value(req_headers, "expect")
+            .map(|v| v.eq_ignore_ascii_case("100-continue"))
+            .unwrap_or(false)
+        {
+            client.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await?;
+            client.flush().await?;
+        }
+
         // Read the full request body (hold-inspect-release). Bounded by an idle
         // read deadline so a client that stalls mid-body cannot pin this task
         // (finding F).
@@ -349,22 +370,69 @@ impl Proxy {
                 .context("reading request body")?
         };
 
+        // The measured size is the number of bytes actually read, whatever the
+        // framing: a chunked body carries no Content-Length, and the
+        // documented bound must apply to it too.
+        tx.request_len = body.len();
+
+        // Payload bound, applied to the bytes really read. The fast layer could
+        // only compare the declared Content-Length, which a chunked request
+        // leaves at zero.
+        if let Some(limit) = policy::request_bound(&tx.method, &tx.host, &tx.path, &self.specs) {
+            if body.len() > limit {
+                let reason = format!(
+                    "request body {} bytes exceeds documented bound {} for {}",
+                    body.len(),
+                    limit,
+                    tx.host
+                );
+                write_simple_response(
+                    client,
+                    "403 Forbidden",
+                    b"keysentinel: request body exceeds documented bound\n",
+                )
+                .await?;
+                let id = self.incidents.next_id();
+                let report = IncidentReport::new_redacted(
+                    id,
+                    tx,
+                    Action::Blocked,
+                    reason.clone(),
+                    None,
+                    &self.redactor,
+                );
+                if let Err(e) = self.incidents.write(&report) {
+                    tracing::error!(error = %e, "oversized request incident report could not be written");
+                }
+                tracing::warn!(host = %tx.host, reason = %reason, "blocked request over documented bound");
+                return Ok((403, 0));
+            }
+        }
+
         // Connect upstream.
-        let mut upstream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((host, port)))
+        let mut upstream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((tx.host.as_str(), tx.port)))
             .await
             .context("upstream connect timed out")?
             .context("upstream connect failed")?;
 
         // Rebuild the request in origin form with a clean header set.
-        let head = build_request_head(method, path, host, port, req_headers, body.len());
+        let head = build_request_head(&tx.method, &tx.path, &tx.host, tx.port, req_headers, body.len());
         upstream.write_all(&head).await?;
         upstream.write_all(&body).await?;
         upstream.flush().await?;
 
-        // Read the response head.
-        let (resp_head, resp_leftover) = read_head(&mut upstream, MAX_HEAD_BYTES)
-            .await?
-            .context("upstream closed before sending a response")?;
+        // Read the response head. Bounded: an upstream that accepts and then
+        // goes silent must not pin this task and its semaphore permit.
+        let (resp_head, resp_leftover) = tokio::time::timeout(
+            UPSTREAM_READ_TIMEOUT,
+            read_head(&mut upstream, MAX_HEAD_BYTES),
+        )
+        .await
+        .map_err(|_| {
+            anyhow::anyhow!("upstream response head timed out after {:?}", UPSTREAM_READ_TIMEOUT)
+        })?
+        .context("reading the upstream response head")?
+        .ok_or_else(|| anyhow::anyhow!("upstream closed before sending a response"))?;
 
         let mut rheaders = [httparse::EMPTY_HEADER; 64];
         let mut resp = httparse::Response::new(&mut rheaders);
@@ -374,12 +442,18 @@ impl Proxy {
         let status = resp.code.unwrap_or(0);
         let reason = resp.reason.unwrap_or("").to_string();
 
-        let resp_framing = response_framing(resp.headers, status, method);
+        let resp_framing = response_framing(resp.headers, status, &tx.method);
         let resp_body = {
             let mut framed = Framed::new(resp_leftover, &mut upstream);
-            read_body(&mut framed, resp_framing, MAX_BODY_BYTES)
-                .await
-                .context("reading response body")?
+            tokio::time::timeout(
+                UPSTREAM_READ_TIMEOUT,
+                read_body(&mut framed, resp_framing, MAX_BODY_BYTES),
+            )
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!("upstream response body timed out after {:?}", UPSTREAM_READ_TIMEOUT)
+            })?
+            .context("reading response body")?
         };
 
         // Forward the response to the client with a normalized framing.
@@ -438,7 +512,9 @@ impl Proxy {
                     format!("CONNECT to {host}:{port} uses a port not documented for that vendor")
                 };
                 let report = IncidentReport::new_redacted(id, &tx, Action::Blocked, reason.clone(), None, &self.redactor);
-                let _ = self.incidents.write(&report);
+                if let Err(e) = self.incidents.write(&report) {
+                    tracing::error!(error = %e, "blocked CONNECT incident report could not be written");
+                }
                 tracing::warn!(host = %host, port = port, "blocked CONNECT to undocumented destination");
                 // High-severity fast-deny: reliably enqueue so the judge always
                 // sees the exfiltration attempt and can escalate to a kill.
@@ -632,20 +708,30 @@ async fn judge_worker(
             let fired = kill.fire();
             let id = incidents.next_id();
             let report = IncidentReport::new_redacted(id, &rec.tx, Action::Killed, rec.trigger.clone(), Some(verdict.clone()), &redactor);
-            if let Ok(path) = incidents.write(&report) {
-                if fired {
-                    tracing::error!(
-                        host = %rec.tx.host,
-                        decision = ?verdict.decision,
-                        report = %path.display(),
-                        "KILL: slow layer escalated; session terminated"
-                    );
-                }
+            // The kill is logged whatever happens to the report: a failed
+            // write must never hide the fact that the session was terminated.
+            match incidents.write(&report) {
+                Ok(path) => tracing::error!(
+                    host = %rec.tx.host,
+                    decision = ?verdict.decision,
+                    report = %path.display(),
+                    fired,
+                    "KILL: slow layer escalated; session terminated"
+                ),
+                Err(e) => tracing::error!(
+                    host = %rec.tx.host,
+                    decision = ?verdict.decision,
+                    error = %e,
+                    fired,
+                    "KILL: session terminated but the incident report could NOT be written"
+                ),
             }
         } else if verdict.decision != Decision::Clean {
             let id = incidents.next_id();
             let report = IncidentReport::new_redacted(id, &rec.tx, Action::Flagged, rec.trigger.clone(), Some(verdict.clone()), &redactor);
-            let _ = incidents.write(&report);
+            if let Err(e) = incidents.write(&report) {
+                tracing::error!(error = %e, "flagged incident report could not be written");
+            }
             tracing::warn!(host = %rec.tx.host, decision = ?verdict.decision, "flagged (below escalation floor)");
         }
     }
@@ -853,6 +939,7 @@ fn is_hop_by_hop(name: &str) -> bool {
             | "transfer-encoding"
             | "upgrade"
             | "content-length"
+            | "expect"
             | "host"
     )
 }

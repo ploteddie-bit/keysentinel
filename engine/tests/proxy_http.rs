@@ -73,24 +73,36 @@ async fn spawn_backend(body: &'static str) -> (std::net::SocketAddr, oneshot::Re
 /// the judge receiver, and the incidents dir. `allowed_ports` documents the
 /// (OS-assigned) backend port so the port allow-list (finding D) permits it; an
 /// empty slice leaves the default `[80, 443]`.
-fn build_proxy(allowed_ports: &[u16]) -> (Arc<Proxy>, Arc<KillSwitch>, tokio::sync::mpsc::Receiver<keysentinel::model::TransactionRecord>, PathBuf) {
+fn build_proxy(
+    allowed_ports: &[u16],
+    bounded: Option<usize>,
+) -> (Arc<Proxy>, Arc<KillSwitch>, tokio::sync::mpsc::Receiver<keysentinel::model::TransactionRecord>, PathBuf) {
     let ports = if allowed_ports.is_empty() {
         None
     } else {
         Some(allowed_ports.to_vec())
     };
+    let mut endpoints = vec![Endpoint {
+        method: "GET".into(),
+        path: "/ok".into(),
+        max_request_bytes: None,
+        max_response_bytes: None,
+    }];
+    if let Some(limit) = bounded {
+        endpoints.push(Endpoint {
+            method: "POST".into(),
+            path: "/bounded".into(),
+            max_request_bytes: Some(limit),
+            max_response_bytes: None,
+        });
+    }
     let specs = Arc::new(SpecStore::from_vendors(vec![VendorSpec {
         vendor: "loopback".into(),
         hosts: vec!["127.0.0.1".into()],
         ports,
         max_request_bytes: None,
         max_response_bytes: None,
-        endpoints: vec![Endpoint {
-            method: "GET".into(),
-            path: "/ok".into(),
-            max_request_bytes: None,
-            max_response_bytes: None,
-        }],
+        endpoints,
     }]));
 
     let incidents_dir = std::env::temp_dir().join(format!(
@@ -130,7 +142,7 @@ async fn proxy_request(proxy_addr: std::net::SocketAddr, request: &str) -> (Stri
 #[tokio::test]
 async fn allowed_host_is_forwarded_and_response_relayed() {
     let (backend_addr, backend_rx) = spawn_backend("hello-from-backend").await;
-    let (proxy, _kill, judge_rx, _dir) = build_proxy(&[backend_addr.port()]);
+    let (proxy, _kill, judge_rx, _dir) = build_proxy(&[backend_addr.port()], None);
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy_addr = listener.local_addr().unwrap();
@@ -161,7 +173,7 @@ async fn allowed_host_is_forwarded_and_response_relayed() {
 async fn undocumented_host_is_blocked_and_an_incident_is_written() {
     // A backend the proxy is NOT allowed to reach. It must never be contacted.
     let (backend_addr, backend_rx) = spawn_backend("must-not-be-sent").await;
-    let (proxy, _kill, judge_rx, incidents_dir) = build_proxy(&[backend_addr.port()]);
+    let (proxy, _kill, judge_rx, incidents_dir) = build_proxy(&[backend_addr.port()], None);
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy_addr = listener.local_addr().unwrap();
@@ -202,4 +214,132 @@ async fn undocumented_host_is_blocked_and_an_incident_is_written() {
 
     serve.abort();
     let _ = std::fs::remove_dir_all(&incidents_dir);
+}
+
+/// A chunked body carries no Content-Length, so the fast layer could only see
+/// a zero-length request: the documented bound must be applied to the bytes
+/// actually read.
+#[tokio::test]
+async fn chunked_body_over_the_documented_bound_is_blocked() {
+    let (backend_addr, backend_rx) = spawn_backend("must-not-be-sent").await;
+    let (proxy, _kill, judge_rx, _dir) = build_proxy(&[backend_addr.port()], Some(16));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = listener.local_addr().unwrap();
+    let serve = tokio::spawn(proxy.clone().serve(listener, judge_rx));
+
+    let body = "x".repeat(100);
+    let req = format!(
+        "POST http://127.0.0.1:{}/bounded HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\
+         Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
+        backend_addr.port(),
+        backend_addr.port(),
+        body.len(),
+        body
+    );
+    let (status, resp) = proxy_request(proxy_addr, &req).await;
+    assert!(
+        status.contains("403"),
+        "a chunked body over the documented bound must be denied, got: {status}"
+    );
+    assert!(
+        String::from_utf8_lossy(&resp).contains("exceeds documented bound"),
+        "the refusal must name the documented bound, got: {}",
+        String::from_utf8_lossy(&resp)
+    );
+
+    // Nothing must have reached the backend.
+    let forwarded = tokio::time::timeout(std::time::Duration::from_millis(200), backend_rx).await;
+    match forwarded {
+        Err(_) => {}
+        Ok(Ok(n)) => assert_eq!(n, 0, "the oversized request must not reach the backend"),
+        Ok(Err(_)) => {}
+    }
+
+    serve.abort();
+}
+
+/// A chunked body under the documented bound is forwarded: the bound must not
+/// become a blanket refusal.
+#[tokio::test]
+async fn chunked_body_under_the_documented_bound_is_forwarded() {
+    let (backend_addr, backend_rx) = spawn_backend("forwarded-ok").await;
+    let (proxy, _kill, judge_rx, _dir) = build_proxy(&[backend_addr.port()], Some(64));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = listener.local_addr().unwrap();
+    let serve = tokio::spawn(proxy.clone().serve(listener, judge_rx));
+
+    let body = "x".repeat(8);
+    let req = format!(
+        "POST http://127.0.0.1:{}/bounded HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\
+         Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
+        backend_addr.port(),
+        backend_addr.port(),
+        body.len(),
+        body
+    );
+    let (status, resp) = proxy_request(proxy_addr, &req).await;
+    assert!(status.contains("200"), "expected 200, got: {status}");
+    assert!(String::from_utf8_lossy(&resp).contains("forwarded-ok"));
+
+    let received = backend_rx.await.unwrap();
+    assert!(received > 0, "the request must reach the backend");
+
+    serve.abort();
+}
+
+/// A client that sends `Expect: 100-continue` waits for the interim reply
+/// before sending its body: the proxy must produce it, or the exchange
+/// deadlocks until the client timeout.
+#[tokio::test]
+async fn expect_100_continue_is_answered() {
+    let (backend_addr, backend_rx) = spawn_backend("ok-body").await;
+    let (proxy, _kill, judge_rx, _dir) = build_proxy(&[backend_addr.port()], None);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = listener.local_addr().unwrap();
+    let serve = tokio::spawn(proxy.clone().serve(listener, judge_rx));
+
+    let mut conn = TcpStream::connect(proxy_addr).await.unwrap();
+    let head = format!(
+        "POST http://127.0.0.1:{}/ok HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\
+         Expect: 100-continue\r\nContent-Length: 5\r\nConnection: close\r\n\r\n",
+        backend_addr.port(),
+        backend_addr.port()
+    );
+    conn.write_all(head.as_bytes()).await.unwrap();
+    conn.flush().await.unwrap();
+
+    // The interim reply must arrive before the body is sent.
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 1024];
+    let n = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        conn.read(&mut tmp),
+    )
+    .await
+    .expect("the proxy must answer Expect: 100-continue within 5 s")
+    .unwrap();
+    assert!(n > 0, "the proxy closed the connection without answering Expect");
+    buf.extend_from_slice(&tmp[..n]);
+    assert!(
+        String::from_utf8_lossy(&buf).contains("100 Continue"),
+        "the proxy must send the interim reply, got: {}",
+        String::from_utf8_lossy(&buf)
+    );
+
+    // Now send the body and read the final response.
+    conn.write_all(b"hello").await.unwrap();
+    conn.flush().await.unwrap();
+    let mut rest = Vec::new();
+    conn.read_to_end(&mut rest).await.unwrap();
+    let all = String::from_utf8_lossy(&buf).to_string() + &String::from_utf8_lossy(&rest);
+    assert!(all.contains("200 OK"), "the exchange must complete, got: {all}");
+    assert!(all.contains("ok-body"), "the response body must be relayed");
+
+    let received = backend_rx.await.unwrap();
+    assert!(received > 0, "the request must reach the backend");
+
+    serve.abort();
 }

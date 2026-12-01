@@ -48,6 +48,17 @@ impl Judge {
         }
     }
 
+    /// Attach the process-wide secret redactor to the slow layer. The LLM judge
+    /// filters everything it is told through it, so no known secret (the
+    /// injected credential above all) can leave the process inside a prompt.
+    pub fn with_redactor(self, redactor: &crate::redact::Redactor) -> Self {
+        match self {
+            #[cfg(feature = "llm")]
+            Judge::Ollama(j) => Judge::Ollama(j.with_redactor(redactor.clone())),
+            other => other,
+        }
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             Judge::Noop => "none",

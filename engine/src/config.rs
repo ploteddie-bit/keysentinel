@@ -73,6 +73,18 @@ impl Default for JudgeConfig {
     }
 }
 
+/// What the recurring re-check does when the vendor knowledge base on disk no
+/// longer matches the baseline captured at session start (a local rug pull).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OnDrift {
+    /// Log the drift at ERROR and keep enforcing the contract loaded at start.
+    #[default]
+    Warn,
+    /// Log the drift at ERROR and fire the kill switch (fail closed).
+    Kill,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Sampling {
@@ -82,6 +94,8 @@ pub struct Sampling {
     pub background_every: u64,
     /// How often the recurring re-check task runs (rug-pull defense).
     pub recheck_interval_secs: u64,
+    /// What to do when the vendor knowledge base changed on disk.
+    pub on_drift: OnDrift,
 }
 
 impl Default for Sampling {
@@ -89,6 +103,7 @@ impl Default for Sampling {
         Self {
             background_every: 20,
             recheck_interval_secs: 300,
+            on_drift: OnDrift::default(),
         }
     }
 }
@@ -167,3 +182,17 @@ impl Config {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn on_drift_defaults_to_warn_and_parses_kill() {
+        let cfg: Config = toml::from_str("listen = \"127.0.0.1:0\"\n").unwrap();
+        assert_eq!(cfg.sampling.on_drift, OnDrift::Warn);
+        let cfg: Config = toml::from_str("[sampling]\non_drift = \"kill\"\n").unwrap();
+        assert_eq!(cfg.sampling.on_drift, OnDrift::Kill);
+    }
+}
+
