@@ -10,3 +10,14 @@ node_modules/
 
 __pycache__/
 /dist/
+
+# Cockpit de travail (bible interne du projet) : local, jamais publié.
+# docs/ est la surface publique servie par GitHub Pages — le cockpit ne doit
+# pas y atterrir en ligne.
+/docs/cockpit.html
+
+# Sauvegardes locales (.bak horodaté)
+*.bak.*
+
+# Versions de travail (règle AGENTS.md n°7) : sauvegardes locales, jamais versionnées
+/versions/

@@ -1,0 +1,62 @@
+# KeySentinel configuration.
+#
+# Secrets are never stored in this file. The credential injected into the cell
+# is read from the KS_INJECT_KEY environment variable at launch; this file only
+# names the variable the cell should receive it under (see [key] below).
+
+# Address the inspection proxy listens on. The cell is pointed here through the
+# standard HTTP(S)_PROXY environment variables.
+listen = "127.0.0.1:8080"
+
+# TLS handling at the boundary.
+#   "tunnel" (default): forward HTTP fully; tunnel HTTPS opaquely and enforce the
+#            host allow-list on the CONNECT target (metadata only).
+#   "mitm":  terminate and re-inspect TLS with a local CA for deep content
+#            inspection. Requires a binary built with `--features mitm` and a CA
+#            the cell trusts (generated on first run under <incidents>/../ca/).
+mode = "tunnel"
+
+# What the fast layer does with a denied request.
+#   "block" (default): drop denied requests in the hot path (403 to the cell).
+#   "observe": never drop; only record what would have been blocked.
+enforcement = "block"
+
+# Knowledge base of vendor specifications (the egress allow-list ground truth).
+# Relative paths resolve against this config file's directory.
+specs_dir = "specs"
+
+# Where incident reports are written (outside the cell, so they survive teardown).
+incidents_dir = "incidents"
+
+# Hold an ambiguous request for a synchronous slow-layer opinion before release,
+# accepting added latency on those requests only (selective deep inspection).
+selective_deep_inspection = true
+
+# Maximum time (ms) to hold an ambiguous request awaiting that opinion.
+judge_timeout_ms = 4000
+
+[judge]
+# Slow-layer reasoner:
+#   "none":          fast rules only.
+#   "deterministic": spec-and-aggregate reasoning, no network (default).
+#   "ollama":        an LLM over an Ollama / OpenAI-compatible endpoint
+#                    (requires a binary built with the `llm` feature, on by default).
+kind = "deterministic"
+url = "http://localhost:11434"
+model = "llama3.1"
+# Minimum severity at which the slow layer fires the kill switch.
+# One of: "clean", "suspicious", "malicious".
+escalate_on = "malicious"
+
+[sampling]
+# Send one in every N clearly-allowed transactions to the slow layer for
+# coverage, on top of every triggered one. 0 disables background sampling.
+background_every = 20
+# How often the recurring re-check runs, in seconds (the rug-pull defense).
+recheck_interval_secs = 300
+
+[key]
+# Environment variable name under which the injected credential is exposed to
+# the cell. The value comes from KS_INJECT_KEY at launch, never from this file.
+# Example for OpenAI:
+env = "OPENAI_API_KEY"

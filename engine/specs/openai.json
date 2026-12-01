@@ -1,0 +1,24 @@
+{
+  "vendor": "openai",
+  "hosts": ["api.openai.com"],
+  "max_request_bytes": 1048576,
+  "max_response_bytes": 8388608,
+  "endpoints": [
+    {
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "max_request_bytes": 1048576,
+      "max_response_bytes": 8388608
+    },
+    {
+      "method": "GET",
+      "path": "/v1/models",
+      "max_response_bytes": 131072
+    },
+    {
+      "method": "GET",
+      "path": "/v1/models/{model}",
+      "max_response_bytes": 16384
+    }
+  ]
+}

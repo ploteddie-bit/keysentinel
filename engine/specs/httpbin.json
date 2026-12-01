@@ -1,0 +1,24 @@
+{
+  "vendor": "httpbin",
+  "hosts": ["httpbin.org"],
+  "max_request_bytes": 65536,
+  "max_response_bytes": 1048576,
+  "endpoints": [
+    {
+      "method": "GET",
+      "path": "/get",
+      "max_response_bytes": 8192
+    },
+    {
+      "method": "POST",
+      "path": "/post",
+      "max_request_bytes": 16384,
+      "max_response_bytes": 32768
+    },
+    {
+      "method": "GET",
+      "path": "/status/{code}",
+      "max_response_bytes": 1024
+    }
+  ]
+}
