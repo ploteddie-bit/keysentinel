@@ -1,0 +1,8 @@
+# The toolchain is pinned on purpose: with an unpinned "stable", the CI
+# breaks every time clippy gains a lint, and the result cannot be reproduced
+# on a developer machine. The declared minimum supported version lives in
+# Cargo.toml (`rust-version`) and is checked separately by the CI.
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
+components = ["clippy"]

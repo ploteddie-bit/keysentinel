@@ -660,7 +660,7 @@ impl Proxy {
             return false;
         }
         let n = self.sample_counter.fetch_add(1, Ordering::Relaxed) + 1;
-        n % every == 0
+        n.is_multiple_of(every)
     }
 
     fn decide_trigger(
