@@ -18,10 +18,16 @@ use keysentinel::proxy::Proxy;
 use keysentinel::redact::Redactor;
 use keysentinel::spec::{Endpoint, SpecStore, VendorSpec};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
+
+/// One incidents directory per test. Two tests that start within the same
+/// millisecond used to share the same directory, so one test removing it
+/// could make another fail to find its own report.
+static INCIDENTS_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// A backend that accepts exactly one connection, reads the request head, and
 /// replies with a fixed 200 and a Content-Length body. It reports the bytes it
@@ -115,9 +121,10 @@ fn build_proxy_with(
     }]));
 
     let incidents_dir = std::env::temp_dir().join(format!(
-        "ks-it-{}-{}",
+        "ks-it-{}-{}-{}",
         std::process::id(),
-        keysentinel::util::now_unix_ms()
+        keysentinel::util::now_unix_ms(),
+        INCIDENTS_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     let incidents = Arc::new(IncidentWriter::new(&incidents_dir).unwrap());
 
@@ -207,17 +214,28 @@ async fn undocumented_host_is_blocked_and_an_incident_is_written() {
         Ok(Err(_)) => {} // sender dropped without sending: also fine
     }
 
-    // An incident report for the block must have been written.
+    // An incident report for the block must have been written. The proxy
+    // sends the refusal to the cell just before writing the report, so the
+    // file may not be on disk yet: wait for it, with a bound, instead of
+    // assuming it is.
     let mut found_block = false;
-    for entry in std::fs::read_dir(&incidents_dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().map(|e| e == "json").unwrap_or(false) {
-            let text = std::fs::read_to_string(&path).unwrap();
-            // Secret material must never appear in an incident.
-            assert!(!text.to_lowercase().contains("authorization"));
-            if text.contains("\"action\": \"blocked\"") && text.contains("not-allowed.example") {
-                found_block = true;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !found_block && tokio::time::Instant::now() < deadline {
+        if let Ok(entries) = std::fs::read_dir(&incidents_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().map(|e| e == "json").unwrap_or(false) {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    // Secret material must never appear in an incident.
+                    assert!(!text.to_lowercase().contains("authorization"));
+                    if text.contains("\"action\": \"blocked\"") && text.contains("not-allowed.example") {
+                        found_block = true;
+                    }
+                }
             }
+        }
+        if !found_block {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     }
     assert!(found_block, "a 'blocked' incident naming the undocumented host must be written");
